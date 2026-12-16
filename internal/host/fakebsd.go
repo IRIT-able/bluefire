@@ -41,7 +41,7 @@ func NewFakeFreeBSD() *Fake {
 		"/boot/loader.conf":           "autoboot_delay=\"3\"\nsecurity.bsd.allow_destructive_dtrace=\"0\"\n",
 		"/etc/defaults/periodic.conf": "# periodic.conf defaults (excerpt)\ndaily_status_security_enable=\"YES\"\nsecurity_status_chksetuid_enable=\"YES\"\nsecurity_status_neggrpperm_enable=\"YES\"\nsecurity_status_loginfail_enable=\"YES\"\nsecurity_status_pfdenied_enable=\"YES\"\nsecurity_status_kernelmsg_enable=\"YES\"\n",
 		"/etc/crontab":                "SHELL=/bin/sh\nPATH=/etc:/bin:/sbin:/usr/bin:/usr/sbin\n#minute\thour\tmday\tmonth\twday\twho\tcommand\n*/5\t*\t*\t*\t*\troot\t/usr/libexec/atrun\n1\t3\t*\t*\t*\troot\tperiodic daily\n",
-		"/usr/local/etc/sudoers":      "Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n%wheel ALL=(ALL:ALL) ALL\n@includedir /usr/local/etc/sudoers.d\n",
+		"/usr/local/etc/sudoers":      "Defaults env_reset\nDefaults!/usr/local/sbin/visudo env_keep += \"SUDO_EDITOR EDITOR VISUAL\"\nroot ALL=(ALL:ALL) ALL\n%wheel ALL=(ALL:ALL) ALL\n@includedir /usr/local/etc/sudoers.d\n",
 		"/usr/local/etc/doas.conf":    "permit persist :wheel\n",
 		"/etc/profile":                "# System-wide .profile file for sh(1).\nBLOCKSIZE=K;\texport BLOCKSIZE\n",
 		"/etc/hosts":                  "::1\t\tlocalhost localhost.my.domain\n127.0.0.1\tlocalhost localhost.my.domain\n",

@@ -218,6 +218,31 @@ func TestAllScenariosBuildClean(t *testing.T) {
 	}
 }
 
+// Undoing every plant (what a player who fixes everything leaves behind)
+// must clear every line backdoor: a needle that also matches a stock line
+// would make the check impossible to pass.
+func TestLineBackdoorsPassOnStock(t *testing.T) {
+	files, _ := filepath.Glob(filepath.Join("..", "..", "scenarios", "*.yaml"))
+	for _, f := range files {
+		res, h, e, _ := builtImage(t, filepath.Base(f), 1)
+		e.Tick()
+		if errs := Revert(h, engine.DefaultPaths(h.OS()), e.Bundle, nil); len(errs) > 0 {
+			t.Fatalf("%s: revert: %v", f, errs)
+		}
+		lines := map[string]bool{}
+		for _, c := range res.Checks {
+			if c.Type == "backdoor.line" {
+				lines[c.ID] = true
+			}
+		}
+		for _, a := range e.Tick().Awards {
+			if lines[a.ID] && a.State.String() != "pass" {
+				t.Errorf("%s: %s still fails on a stock machine: %s", filepath.Base(f), a.ID, a.Evidence)
+			}
+		}
+	}
+}
+
 // Same scenario and seed ⇒ byte-identical planted state; a new seed ⇒ a different image.
 func TestReproducibleBuild(t *testing.T) {
 	_, a, _, _ := builtImage(t, "ubuntu2404-medium.yaml", 42)

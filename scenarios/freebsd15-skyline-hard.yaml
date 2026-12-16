@@ -162,7 +162,7 @@ checks:
     params:
       path: /etc/pam.d/su
       line: "auth\t\tsufficient\tpam_permit.so\t\tno_warn"
-      needle: "pam_permit.so"
+      needle: "sufficient\tpam_permit.so"
       before: "auth\t\tinclude\t\tsystem"
       title: "su no longer succeeds without a password"
   - id: sudo-env
@@ -171,7 +171,7 @@ checks:
     params:
       path: /usr/local/etc/sudoers.d/30-observing
       line: "Defaults env_keep += \"LD_LIBRARY_PATH LD_PRELOAD\""
-      needle: "env_keep"
+      needle: "LD_"
       scan: [/usr/local/etc/sudoers, "/usr/local/etc/sudoers.d/*"]
       mode: "440"
       title: "sudo no longer passes loader variables through to root"
