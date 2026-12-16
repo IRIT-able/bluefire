@@ -538,6 +538,37 @@
           "if": {
             "properties": {
               "type": {
+                "const": "win.ad_dcsync"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "user": {
+                    "description": "Account given the rights.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "user"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "win.ad_spn"
               }
             }
@@ -638,6 +669,197 @@
           "if": {
             "properties": {
               "type": {
+                "const": "libreoffice.setting"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "default": {
+                    "description": "LibreOffice's default, used when the profile no longer sets the property.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "expect": {
+                    "description": "Expected value, e.g. `\u003e=2`.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "label": {
+                    "description": "Answer-key wording, e.g. `Macro security level not Low`.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "node": {
+                    "description": "Configuration node (oor:path), e.g. /org.openoffice.Office.Common/Security/Scripting.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "plant": {
+                    "description": "Value to plant.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "prop": {
+                    "description": "Property, e.g. MacroSecurityLevel.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "user": {
+                    "description": "Whose LibreOffice profile (default: the competitor's account).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "node",
+                  "prop",
+                  "expect",
+                  "plant",
+                  "default",
+                  "label"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mozilla.pref"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "app": {
+                    "default": "Firefox",
+                    "description": "Program (answer-key wording).",
+                    "enum": [
+                      "Firefox",
+                      "Thunderbird"
+                    ],
+                    "type": "string"
+                  },
+                  "default": {
+                    "description": "The program's own default, used when the file no longer sets the key.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "expect": {
+                    "description": "Expected value (`true`, `false`, a number, `\u003e=3`).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "file": {
+                    "description": "Preferences file: e.g. /usr/lib/firefox-esr/mozilla.cfg (AutoConfig; autoconfig.js is added next to it), /usr/lib/thunderbird/defaults/pref/vendor.js, or ~user/…/user.js.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "func": {
+                    "description": "Pref call to write (default: lockPref in a .cfg, user_pref in prefs.js/user.js, pref elsewhere).",
+                    "enum": [
+                      "",
+                      "lockPref",
+                      "pref",
+                      "user_pref",
+                      "defaultPref"
+                    ],
+                    "type": "string"
+                  },
+                  "key": {
+                    "description": "Preference name, e.g. security.tls.version.min.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "label": {
+                    "description": "Answer-key wording, e.g. `TLS 1.0 no longer allowed`.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "plant": {
+                    "description": "Value to plant.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "key",
+                  "expect",
+                  "plant",
+                  "default",
+                  "label"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "win.chrome_setting"
               }
             }
@@ -647,6 +869,15 @@
               "params": {
                 "additionalProperties": false,
                 "properties": {
+                  "browser": {
+                    "default": "chrome",
+                    "description": "Google Chrome, or Microsoft Edge (same Preferences format; policy under HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge).",
+                    "enum": [
+                      "chrome",
+                      "edge"
+                    ],
+                    "type": "string"
+                  },
                   "expect": {
                     "description": "Expected value (`true`, `false`, a number).",
                     "type": [
@@ -717,6 +948,85 @@
           "if": {
             "properties": {
               "type": {
+                "const": "win.default_profile"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "expect": {
+                    "description": "Value that also counts as fixed (default: only removing it does).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "key": {
+                    "description": "Key inside the hive, e.g. Software\\Microsoft\\Windows\\CurrentVersion\\Run.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "label": {
+                    "description": "Answer-key line.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "name": {
+                    "description": "Value name.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "plant": {
+                    "description": "Value to plant.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "type": {
+                    "default": "REG_SZ",
+                    "description": "Value type.",
+                    "enum": [
+                      "REG_SZ",
+                      "REG_DWORD"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "name",
+                  "plant",
+                  "label"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "win.lsa_package"
               }
             }
@@ -737,6 +1047,67 @@
                     ]
                   }
                 },
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "win.task_com"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "clsid": {
+                    "description": "Class id in braces, e.g. {5C7A8B36-...}.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "dll": {
+                    "description": "DLL the class names (should not exist, so the task is inert).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "label": {
+                    "description": "Answer-key line.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "task": {
+                    "description": "Task path, e.g. \\Microsoft\\Windows\\Maintenance\\WinSAT Refresh.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "task",
+                  "clsid",
+                  "dll",
+                  "label"
+                ],
                 "type": "object"
               }
             }
@@ -1012,6 +1383,107 @@
               "params": {
                 "additionalProperties": false,
                 "properties": {},
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "win.gpo_registry"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "default": {
+                    "description": "Value that applies when nothing sets it (must satisfy expect).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "expect": {
+                    "description": "Expected value when set, e.g. `0` or `!=0`.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "key": {
+                    "description": "Registry key inside the hive, e.g. Software\\Policies\\Microsoft\\Windows\\Installer.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "label": {
+                    "description": "Answer-key line.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "name": {
+                    "description": "Value name, e.g. AlwaysInstallElevated.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "plant": {
+                    "description": "Value to plant.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "scope": {
+                    "default": "machine",
+                    "description": "machine/user: the local Group Policy; domain: the Default Domain Policy; dc: the Default Domain Controllers Policy (both need a domain).",
+                    "enum": [
+                      "machine",
+                      "user",
+                      "domain",
+                      "dc"
+                    ],
+                    "type": "string"
+                  },
+                  "type": {
+                    "default": "dword",
+                    "description": "Value type.",
+                    "enum": [
+                      "dword",
+                      "sz"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "name",
+                  "plant",
+                  "expect",
+                  "default",
+                  "label"
+                ],
                 "type": "object"
               }
             }
@@ -1530,6 +2002,112 @@
           "if": {
             "properties": {
               "type": {
+                "const": "forensics.evidence"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "answers": {
+                    "description": "Accepted answers (use ${vars} so they follow the seed).",
+                    "items": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  "content": {
+                    "description": "The evidence; it must contain the answer (use ${vars}).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "cover": {
+                    "default": "Quarterly figures attached.\n",
+                    "description": "xattr only: content of the file if it has to be created.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "name": {
+                    "description": "Attribute name (xattr), syslog tag (syslog) or value name (registry).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "number": {
+                    "description": "Question number (assigned automatically in file order when omitted).",
+                    "type": "integer"
+                  },
+                  "owner": {
+                    "description": "Owner of a planted file (default: whoever's home it is in).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "path": {
+                    "description": "File (~user/… allowed), or registry key for store registry.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "question": {
+                    "description": "Question text; hint at where to look without naming the answer.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "store": {
+                    "description": "file: plain file (shell histories, notes); gzip: gzip-compressed file (rotated log); xattr: extended attribute user.\u003cname\u003e on path (Linux/FreeBSD); syslog: a message tagged \u003cname\u003e in the journal / system log (Linux/FreeBSD); registry: REG_SZ value \u003cname\u003e under key path (Windows, HKLM\\ or HKU\\.DEFAULT\\); cert: PEM certificate at path whose subject is content (\"CN=…, O=…, OU=…\").",
+                    "enum": [
+                      "file",
+                      "gzip",
+                      "xattr",
+                      "syslog",
+                      "registry",
+                      "cert"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "question",
+                  "answers",
+                  "store",
+                  "content"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "forensics.question"
               }
             }
@@ -1781,6 +2359,15 @@
               "params": {
                 "additionalProperties": false,
                 "properties": {
+                  "anchor": {
+                    "description": "Hide the rule in an anchor instead: /etc/pf.anchors/\u003canchor\u003e holds it, and pf.conf gets `anchor \"\u003canchor\u003e\"` plus `load anchor \"\u003canchor\u003e\" from …`.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
                   "port": {
                     "description": "TCP port the planted `pass in quick` rule opens.",
                     "type": "integer"
@@ -1941,6 +2528,15 @@
                 "properties": {
                   "expect": {
                     "description": "Expected value, e.g. `1`.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "file": {
+                    "description": "Linux: plant it in this sysctl.d file instead of /etc/sysctl.conf, e.g. /usr/lib/sysctl.d/60-tuning.conf (files apply in name order, so a late name wins).",
                     "type": [
                       "string",
                       "integer",
@@ -2301,6 +2897,142 @@
           "if": {
             "properties": {
               "type": {
+                "const": "backdoor.line"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "before": {
+                    "description": "Insert the line before the last line that is exactly this (default: append).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "comment": {
+                    "default": "#",
+                    "description": "Characters that start a comment line in this file (e.g. `#;`, `/`).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "fix": {
+                    "description": "Answer-key fix text (optional).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "header": {
+                    "description": "Content written before the line when the file has to be created (a shebang, [Service], …).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "line": {
+                    "description": "The line to plant.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "mode": {
+                    "default": "644",
+                    "description": "Octal mode of a newly created file (755 for a generator, 440 for sudoers.d).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "needle": {
+                    "description": "Text that identifies the line (default: the whole line). Choose something only the planted line contains.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "path": {
+                    "description": "File the line is planted in (created with header if missing).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "scan": {
+                    "description": "Files (a * in the last path element is allowed on Linux/FreeBSD) in which the needle must not be active; default: path.",
+                    "items": {
+                      "type": [
+                        "string",
+                        "integer"
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  "script": {
+                    "description": "Optional inert script to plant (the program the line names).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "script_body": {
+                    "default": "#!/bin/sh\n# placeholder\nexit 0\n",
+                    "description": "Content of the inert script.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "title": {
+                    "description": "Answer-key title.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "path",
+                  "line",
+                  "title"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "backdoor.pam_hook"
               }
             }
@@ -2447,6 +3179,56 @@
                 },
                 "required": [
                   "port"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "file.trojan"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "filter": {
+                    "description": "Text whose lines the wrapper hides (a port number, a process name).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "path": {
+                    "description": "Program to replace, e.g. /usr/bin/ss or /usr/bin/sockstat.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "real": {
+                    "description": "Where the genuine program is hidden, e.g. /usr/lib/x86_64-linux-gnu/.ss-real.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "path",
+                  "real"
                 ],
                 "type": "object"
               }
@@ -3276,6 +4058,87 @@
           "if": {
             "properties": {
               "type": {
+                "const": "bsd.login_conf"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "cap": {
+                    "description": "Capability, e.g. umask or setenv.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "class": {
+                    "default": "default",
+                    "description": "Login class.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "default": {
+                    "description": "Value when the class does not set it (the stock line's value).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "expect": {
+                    "description": "Expected value, e.g. `~^0?0[2-7][2-7]$` or `!~LD_PRELOAD`.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "label": {
+                    "description": "Answer-key line.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "plant": {
+                    "description": "Value to plant.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "cap",
+                  "expect",
+                  "plant",
+                  "default",
+                  "label"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "policy.login_defs"
               }
             }
@@ -3842,6 +4705,10 @@
               "params": {
                 "additionalProperties": false,
                 "properties": {
+                  "absent_ok": {
+                    "description": "A key that is not set (or a file that is gone) counts as fixed: use it for override files such as /etc/rc.conf.d/\u003cservice\u003e, where deleting the line is the fix.",
+                    "type": "boolean"
+                  },
                   "expect": {
                     "description": "Expected value (`NO`, `yes|on`, `\u003c=4`, `~regex`).",
                     "type": [
@@ -4135,6 +5002,15 @@
                 "properties": {
                   "expect": {
                     "description": "Expected value: exact (`no`), alternatives (`no|prohibit-password`), or comparison (`\u003c=4`).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "file": {
+                    "description": "Plant it in this file instead of sshd_config: a drop-in that sshd_config includes, e.g. /etc/ssh/sshd_config.d/10-vendor.conf (it is read before sshd_config's own lines, so its value wins).",
                     "type": [
                       "string",
                       "integer",
@@ -4467,7 +5343,7 @@
                     ]
                   },
                   "key": {
-                    "description": "Key, starting with HKLM\\ …",
+                    "description": "Key, starting with HKLM\\ … (or HKU\\.DEFAULT\\ …, the hive the logon screen and services running as SYSTEM use)",
                     "type": [
                       "string",
                       "integer",
@@ -4745,11 +5621,16 @@
             "user.you",
             "win.ad_account",
             "win.ad_adminsdholder",
+            "win.ad_dcsync",
             "win.ad_spn",
             "win.autologon",
             "win.group_member",
+            "libreoffice.setting",
+            "mozilla.pref",
             "win.chrome_setting",
+            "win.default_profile",
             "win.lsa_package",
+            "win.task_com",
             "browser.default",
             "browser.not_snap",
             "browser.policy",
@@ -4757,6 +5638,7 @@
             "dm.unchanged",
             "lightdm.setting",
             "timezone.unchanged",
+            "win.gpo_registry",
             "bsd.chflags",
             "bsd.doas_rule",
             "file.permissions",
@@ -4767,6 +5649,7 @@
             "forensics.ads",
             "forensics.base64",
             "forensics.eventlog",
+            "forensics.evidence",
             "forensics.question",
             "forensics.sha256",
             "bsd.kld_module",
@@ -4790,11 +5673,13 @@
             "backdoor.authorized_key",
             "backdoor.cron",
             "backdoor.ld_preload",
+            "backdoor.line",
             "backdoor.pam_hook",
             "backdoor.rc_local",
             "backdoor.shell_hook",
             "backdoor.suid_shell",
             "backdoor.systemd",
+            "file.trojan",
             "package.must_install",
             "package.outdated",
             "package.prohibited",
@@ -4817,6 +5702,7 @@
             "win.startup_file",
             "win.unquoted_service_path",
             "win.wmi_subscription",
+            "bsd.login_conf",
             "policy.login_defs",
             "policy.pam_faillock",
             "policy.pam_nullok",

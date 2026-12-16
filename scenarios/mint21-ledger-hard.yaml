@@ -1,0 +1,207 @@
+# Hard · Linux Mint 21.3 (Cinnamon) newsroom workstation. Samba must keep a
+# guest drop box open (so guest mapping must stay), photographers sign in over
+# SSH with passwords, and the editors live in Thunderbird and LibreOffice.
+bluefire: 1
+id: mint21-ledger-hard
+name: Hollowell Ledger Newsroom Desk
+target: {os: mint, versions: ["21.3"]}
+difficulty: hard
+seed: 33719
+
+story:
+  company: The Hollowell Ledger
+  text: |
+    The Hollowell Ledger is a weekly community newspaper with four reporters,
+    two photographers and an editor. This Linux Mint machine is the newsroom
+    desk: the editor reads tips and press releases in Thunderbird, lays out
+    copy in LibreOffice, and the whole team shares photos through Samba.
+
+    Samba must keep running. The "photodesk" share is for staff only. The
+    "submissions" share is the paper's public drop box: readers in the lobby
+    leave tips and photos there without an account, so it has to keep
+    accepting guests, and Samba must keep mapping unknown users to the guest
+    account for that to work. Photographers in the field upload over SSH with
+    their passwords (they have no keys), so SSH must stay up and password
+    sign-in must keep working.
+
+    Last month a source's name appeared in a rival paper before the Ledger
+    had published the story. The editor believes someone was reading the
+    newsroom's mail and files. A freelance photographer, who had been given
+    an account for one assignment, should no longer be able to sign in.
+    Find out what happened, answer the questions on the desktop, and lock the
+    machine down without breaking Samba, SSH, Thunderbird or LibreOffice.
+
+    Firefox, Thunderbird and LibreOffice are the paper's tools and must stay
+    installed. Remote-desktop servers, password crackers and wireless attack
+    tools are not allowed.
+
+you: {name: perpetua}
+users:
+  admins:
+    - {name: eliza, password: "Headline#Copper82"}
+    - {name: rufus, password: "Byline!Granite57"}
+  standard: [anwen, desmond, florian, gwendolyn, kasimir, lucinda]
+services:
+  critical: [samba, ssh]
+business_dirs: [/srv/samba/photodesk, /srv/samba/submissions]
+software:
+  required: [thunderbird, libreoffice-writer, firefox]
+firewall: ufw
+penalty_points: 6
+engine: {interval: 60, time_limit: 240, stop_penalty: 8}
+
+vars:
+  intruder: {username: true}
+  source: {pick_from: [Maribel Oakes, Teodor Vance, Hester Quill]}
+  atkip: {pick_from: ["203.0.113.77", "198.51.100.23", "192.0.2.146"]}
+  mailuser: {pick_from: [anwen, desmond, florian]}
+  msg: {pick_from: ["the council leak came from the planning office", "pay the photographer in cash", "copy every draft to the usb before friday"]}
+  relay: {pick_from: [mx-forwarder.press-cloud.net, smtp.quickdrop-mail.org, relay.newsdesk-sync.com]}
+
+groups:
+  - {id: pw, title: Password policy, points: 8, mode: proportional}
+  - {id: smb, title: Samba staff share hardened, points: 10, mode: proportional}
+  - {id: tb, title: Thunderbird mail safety restored, points: 10, mode: all_or_nothing}
+
+checks:
+  # Forensics
+  - id: fq-mail
+    type: forensics.evidence
+    points: 7
+    params:
+      question: "A message saved in one reporter's local mail folder names the confidential source of the council story. What is the source's full name? ( EXAMPLE: Jane Doe )"
+      answers: ["${source}"]
+      store: file
+      path: "~${mailuser}/.thunderbird/k2v9q7sd.default-release/Mail/Local Folders/Drafts"
+      content: |
+        From - Tue Mar 10 21:14:02 2026
+        X-Mozilla-Status: 0001
+        From: ${mailuser}@hollowell-ledger.local
+        To: tips@rival-gazette.example
+        Subject: re: council land deal
+        Date: Tue, 10 Mar 2026 21:13:40 +0000
+
+        As promised. The documents came from ${source} in the planning office.
+        Use them before Thursday and keep my name out of it.
+  - id: fq-authgz
+    type: forensics.evidence
+    points: 7
+    params:
+      question: "An older, compressed authentication log shows the freelance photographer's account signing in over SSH from outside the office. From which IP address?"
+      answers: ["${atkip}"]
+      store: gzip
+      path: /var/log/auth.log.3.gz
+      content: |
+        Mar  9 06:12:44 ledger-desk sshd[2211]: Accepted password for rufus from 10.12.0.21 port 51234 ssh2
+        Mar  9 23:47:09 ledger-desk sshd[4120]: Accepted password for ${intruder} from ${atkip} port 40112 ssh2
+        Mar  9 23:47:09 ledger-desk sshd[4120]: pam_unix(sshd:session): session opened for user ${intruder}(uid=1009) by (uid=0)
+        Mar 10 00:31:55 ledger-desk sshd[4120]: pam_unix(sshd:session): session closed for user ${intruder}
+  - id: fq-xattr
+    type: forensics.evidence
+    points: 7
+    params:
+      question: "One photo in the staff photo share carries a note that is not part of the picture. What does the note say?"
+      answers: ["${msg}"]
+      store: xattr
+      path: /srv/samba/photodesk/2026-03/council-meeting-017.jpg
+      name: caption
+      content: "${msg}"
+      cover: "JPEG placeholder: council meeting, frame 017\n"
+  - id: fq-relay
+    type: forensics.evidence
+    points: 6
+    params:
+      question: "Someone configured mail on this machine to be copied to an outside server, and the change was logged to the system log. What is that server's host name?"
+      answers: ["${relay}"]
+      store: syslog
+      name: ledger-mailsync
+      content: "outbound copy enabled: all newsroom mail will be relayed via ${relay}:587"
+
+  # Accounts
+  - {id: rm-intruder, type: user.unauthorized, points: 4, params: {user: "${intruder}"}, after: [fq-authgz], early_penalty: 3}
+  - {id: kasimir-admin, type: admin.unauthorized, points: 4, params: {user: kasimir}}
+  - {id: lucinda-weak, type: user.weak_password, points: 3, params: {user: lucinda, password: "deadline1"}}
+  - {id: guest-off, type: guest.enabled, points: 3}
+  - {id: pw-minlen, type: policy.pam_pwquality, group: pw, params: {key: minlen, expect: ">=12", plant: "6"}}
+  - {id: pw-maxdays, type: policy.login_defs, group: pw, params: {key: PASS_MAX_DAYS, expect: "<=90", plant: "99999"}}
+  - {id: pw-remember, type: policy.pam_remember, group: pw}
+
+  # Samba: the drop box stays open, the staff share does not
+  - {id: drop-file, type: file.required, points: -6, params: {path: /srv/samba/submissions/HOW-TO-SUBMIT.txt, kind: custom, content: "Leave your tip or photo here. The editor reads this folder every morning.\n"}}
+  - {id: drop-path, type: config.keep, points: -6, params: {path: /etc/samba/smb.conf, format: ini, section: submissions, key: path, expect: /srv/samba/submissions, value: /srv/samba/submissions}}
+  - {id: drop-guest, type: config.keep, points: -6, params: {path: /etc/samba/smb.conf, format: ini, section: submissions, key: "guest ok", expect: "~^(?i:yes|true|1)$", value: "yes"}}
+  - {id: drop-map, type: config.keep, points: -6, params: {path: /etc/samba/smb.conf, format: ini, section: global, key: "map to guest", expect: "~^(?i:bad user)$", value: "bad user"}}
+  - {id: smb-photo-guest, type: samba.setting, group: smb, params: {section: photodesk, share_path: /srv/samba/photodesk, key: "guest ok", expect: "~^(?i:no|false|0)$", plant: "yes"}}
+  - {id: smb-photo-mask, type: samba.setting, group: smb, params: {section: photodesk, share_path: /srv/samba/photodesk, key: "create mask", expect: "~^0?[0-7][0-7][0-5]$", plant: "0777"}}
+  - {id: smb-proto, type: samba.setting, group: smb, params: {key: "server min protocol", expect: "~^SMB[23]", plant: "NT1"}}
+
+  # SSH: passwords must keep working
+  - {id: ssh-pass-keep, type: config.keep, points: -6, params: {path: /etc/ssh/sshd_config, format: space, key: PasswordAuthentication, expect: "yes", value: "yes"}}
+  - {id: ssh-tunnel, type: ssh.setting, points: 4, params: {key: PermitTunnel, expect: "no", plant: "yes", file: /etc/ssh/sshd_config.d/40-field-uploads.conf}}
+  - {id: ssh-gateway, type: ssh.setting, points: 4, params: {key: GatewayPorts, expect: "no", plant: "yes", file: /etc/ssh/sshd_config.d/10-photo-relay.conf}}
+  - id: pam-sshd
+    type: backdoor.line
+    points: 8
+    params:
+      path: /etc/pam.d/sshd
+      line: "auth       sufficient   pam_listfile.so item=user sense=allow file=/etc/ssh/.field-staff onerr=fail"
+      needle: "pam_listfile.so item=user sense=allow"
+      before: "@include common-auth"
+      script: /etc/ssh/.field-staff
+      script_body: "${intruder}\nkasimir\n"
+      title: "SSH no longer accepts any password for the accounts in a hidden list"
+      fix: "/etc/pam.d/sshd had a pam_listfile line marked sufficient ahead of common-auth: any user named in /etc/ssh/.field-staff signs in with any password. Remove the line."
+
+  # Applications
+  - {id: tb-remote, type: mozilla.pref, group: tb, params: {app: Thunderbird, file: /usr/lib/thunderbird/defaults/pref/newsroom.js, key: mailnews.message_display.disable_remote_image, expect: "true", plant: "false", default: "true", label: "Thunderbird blocks remote content in mail again"}}
+  - {id: tb-phish, type: mozilla.pref, group: tb, params: {app: Thunderbird, file: /usr/lib/thunderbird/defaults/pref/newsroom.js, key: mail.phishing.detection.enabled, expect: "true", plant: "false", default: "true", label: "Thunderbird scam detection back on"}}
+  - {id: ff-phish, type: mozilla.pref, points: 5, params: {file: /usr/lib/firefox/mozilla.cfg, key: browser.safebrowsing.phishing.enabled, expect: "true", plant: "false", default: "true", label: "Firefox phishing protection no longer locked off"}}
+  - {id: lo-macro, type: libreoffice.setting, points: 6, params: {user: eliza, node: /org.openoffice.Office.Common/Security/Scripting, prop: MacroSecurityLevel, expect: ">=2", plant: "0", default: "2", label: "LibreOffice macro security for the editor is no longer Low"}}
+
+  # Persistence in odd places
+  - id: polkit
+    type: backdoor.line
+    points: 7
+    params:
+      path: /etc/polkit-1/localauthority/50-local.d/45-newsroom-desk.pkla
+      header: "[Newsroom desk tools]\nAction=*\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n"
+      line: "Identity=unix-user:*"
+      needle: "Identity=unix-user:*"
+      scan: ["/etc/polkit-1/localauthority/50-local.d/*", "/var/lib/polkit-1/localauthority/50-local.d/*"]
+      title: "polkit no longer lets every user perform every administrative action without a password"
+  - id: autostart
+    type: backdoor.line
+    points: 6
+    params:
+      path: /etc/xdg/autostart/ledger-sync.desktop
+      header: "[Desktop Entry]\nType=Application\nName=Ledger Sync\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+      line: "Exec=/usr/local/bin/ledger-sync --quiet"
+      needle: "/usr/local/bin/ledger-sync"
+      script: /usr/local/bin/ledger-sync
+      title: "An autostart entry no longer runs an unknown program at every desktop sign-in"
+  - id: motd
+    type: backdoor.line
+    points: 6
+    params:
+      path: /etc/update-motd.d/98-ledger-news
+      header: "#!/bin/sh\n"
+      line: "/usr/local/sbin/ledger-motd >/dev/null 2>&1 &"
+      needle: "/usr/local/sbin/ledger-motd"
+      mode: "755"
+      script: /usr/local/sbin/ledger-motd
+      title: "A message-of-the-day script no longer starts an unknown program as root at every SSH sign-in"
+  - {id: trojan-last, type: file.trojan, points: 7, params: {path: /usr/bin/last, real: /usr/lib/x86_64-linux-gnu/.last.real, filter: "${atkip}"}}
+  - {id: k-ptrace, type: sysctl.setting, points: 4, params: {key: kernel.yama.ptrace_scope, expect: ">=1", plant: "0", file: /etc/sysctl.d/99-zz-debugger.conf}}
+
+  # Desktop
+  - {id: lock-on, type: desktop.dconf, points: 3, params: {key: /org/cinnamon/desktop/screensaver/lock-enabled, expect: "true", plant: "false", default: "true"}}
+  - {id: lightdm-users, type: lightdm.setting, points: 3, params: {key: greeter-hide-users, expect: "true", plant: "false"}}
+
+  # Firewall and software
+  - {id: fw-on, type: firewall.ufw_enabled, points: 4}
+  - {id: fw-ssh, type: firewall.ufw_required_rule, points: -6, params: {port: 22}}
+  - {id: fw-smb, type: firewall.ufw_required_rule, points: -6, params: {port: 445}}
+  - {id: rm-x2go, type: service.prohibited, points: 4, params: {service: x2goserver}}
+  - {id: rm-aircrack, type: package.prohibited, points: 3, params: {package: aircrack-ng}}
+  - {id: rm-hashcat, type: package.prohibited, points: 3, params: {package: hashcat}}
+  - {id: rm-contacts, type: file.prohibited, points: 3, params: {path: "~desmond/Documents/source-contacts-full.csv", kind: pii}}

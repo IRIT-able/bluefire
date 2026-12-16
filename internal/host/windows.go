@@ -748,6 +748,8 @@ func (w *Windows) PolicyGet(domain, key string) (string, error) {
 		u, spn, _ := strings.Cut(key, ":")
 		out, err := w.ps("[string](@((Get-ADUser " + psq(u) + " -Properties ServicePrincipalName).ServicePrincipalName) -contains " + psq(spn) + ")")
 		return strings.TrimSpace(out), err
+	case "dcsync": // key is a user; "True" while they hold the directory-replication rights on the domain
+		return w.dcsyncGet(key)
 	case "adminsdholder": // key is a user; "True" while an Allow ACE for them is on AdminSDHolder
 		out, err := w.ps(adminSDHolderPS(key) + "[string]([bool]@((Get-Acl $d).Access | Where-Object { $_.IdentityReference.Value -eq $n -and $_.AccessControlType -eq 'Allow' }).Count)")
 		return strings.TrimSpace(out), err
@@ -932,6 +934,10 @@ func (w *Windows) PolicySet(domain, key, value string) error {
 		}
 		_, err := w.ps("Set-ADUser " + psq(u) + " -ServicePrincipalNames @{" + op + "=" + psq(spn) + "}")
 		return err
+	case "dcsync":
+		return w.dcsyncSet(key, value)
+	case "gpobump": // key is a domain policy GUID whose Machine\Registry.pol changed
+		return w.gpoRegBump(key)
 	case "adminsdholder":
 		script := adminSDHolderPS(key) + "$acl = Get-Acl $d; "
 		if strings.EqualFold(value, "true") {
@@ -997,6 +1003,9 @@ func (w *Windows) PolicySet(domain, key, value string) error {
 	case "task":
 		if value == "" {
 			return w.must("schtasks.exe", "/delete", "/tn", key, "/f")
+		}
+		if clsid, ok := strings.CutPrefix(value, "com:"); ok { // hidden logon task whose action is a COM handler
+			return w.comTask(key, clsid)
 		}
 		if cmd, ok := strings.CutPrefix(value, "boot:"); ok { // start at boot instead of at logon
 			return w.must("schtasks.exe", "/create", "/tn", key, "/tr", cmd, "/sc", "onstart", "/ru", "SYSTEM", "/f")
@@ -1127,4 +1136,28 @@ func enableDeps(m *mgr.Mgr, deps []string, depth int) {
 		}
 		ds.Close()
 	}
+}
+
+// comTask registers a hidden task that runs at every logon as SYSTEM and whose
+// action is a COM handler (a class id) rather than a program: schtasks and the
+// Task Scheduler list show no command line for it.
+func (w *Windows) comTask(key, clsid string) error {
+	i := strings.LastIndex(key, `\`)
+	dir, name := `\`, key
+	if i >= 0 {
+		dir, name = key[:i+1], key[i+1:]
+	}
+	if !strings.HasPrefix(dir, `\`) {
+		dir = `\` + dir
+	}
+	xml := `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Author>Microsoft Corporation</Author></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>
+  <Principals><Principal id="LocalSystem"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Hidden>true</Hidden><Enabled>true</Enabled></Settings>
+  <Actions Context="LocalSystem"><ComHandler><ClassId>` + clsid + `</ClassId></ComHandler></Actions>
+</Task>`
+	_, err := w.ps("Register-ScheduledTask -TaskName " + psq(name) + " -TaskPath " + psq(dir) + " -Xml " + psq(xml) + " -Force | Out-Null")
+	return err
 }

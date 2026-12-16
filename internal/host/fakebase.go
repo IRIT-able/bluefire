@@ -16,7 +16,8 @@ func NewFakeLinux(distro, version string) *Fake {
 		{Name: "games", UID: 5, GID: 60, Home: "/usr/games", Shell: "/usr/sbin/nologin", Hash: "*", Disabled: true},
 	}
 	f.groups = []Group{{Name: "root", GID: 0}, {Name: "sudo", GID: 27}, {Name: "adm", GID: 4}, {Name: "www-data", GID: 33}}
-	for _, d := range []string{"/root", "/etc", "/home", "/tmp", "/srv", "/var/www/html", "/usr/bin", "/etc/sysctl.d", "/etc/ssh/sshd_config.d", "/etc/cron.d", "/etc/sudoers.d", "/var/spool/cron/crontabs", "/etc/systemd/system", "/etc/apt/apt.conf.d", "/etc/apt/sources.list.d", "/etc/pam.d", "/etc/security", "/etc/lightdm", "/usr/lib/x86_64-linux-gnu/security"} {
+	for _, d := range []string{"/root", "/etc", "/home", "/tmp", "/srv", "/var/www/html", "/usr/bin", "/etc/sysctl.d", "/etc/ssh/sshd_config.d", "/etc/cron.d", "/etc/sudoers.d", "/var/spool/cron/crontabs", "/etc/systemd/system", "/etc/apt/apt.conf.d", "/etc/apt/sources.list.d", "/etc/pam.d", "/etc/security", "/etc/lightdm", "/usr/lib/x86_64-linux-gnu/security", "/usr/lib/sysctl.d", "/etc/udev/rules.d", "/etc/ld.so.conf.d", "/etc/profile.d", "/usr/local/sbin", "/usr/local/bin",
+		"/usr/lib/firefox", "/usr/lib/firefox-esr", "/usr/lib/thunderbird", "/etc/polkit-1/localauthority/50-local.d", "/etc/xdg/autostart", "/etc/update-motd.d", "/usr/local/share/ca-certificates"} {
 		f.MkdirAll(d, 0o755)
 	}
 	for _, u := range []string{"kestrel", "orla", "tobias", "mina"} {
@@ -56,6 +57,11 @@ func NewFakeLinux(distro, version string) *Fake {
 		"/bin/sh":                             "\x7fELF-sh",
 		"/usr/bin/find":                       "\x7fELF-find",
 		"/etc/pam.d/common-session":           "session\t[default=1]\t\t\tpam_permit.so\nsession\trequired\tpam_unix.so\n",
+		"/etc/pam.d/su":                       "auth       sufficient pam_rootok.so\n@include common-auth\n@include common-account\n@include common-session\n",
+		"/etc/pam.d/sshd":                     "@include common-auth\naccount    required     pam_nologin.so\n@include common-account\n@include common-session\n",
+		"/etc/anacrontab":                     "SHELL=/bin/sh\n1\t5\tcron.daily\trun-parts --report /etc/cron.daily\n",
+		"/usr/bin/ss":                         "\x7fELF-ss",
+		"/usr/bin/last":                       "\x7fELF-last",
 	}
 	for p, c := range files {
 		f.WriteFile(p, []byte(c), 0o644)
@@ -69,6 +75,8 @@ func NewFakeLinux(distro, version string) *Fake {
 	f.Chmod("/bin/sh", 0o755)
 	f.Chmod("/usr/bin/find", 0o755)
 	f.Chmod("/etc/rc.local", 0o755)
+	f.Chmod("/usr/bin/ss", 0o755)
+	f.Chmod("/usr/bin/last", 0o755)
 	for _, d := range []string{"/etc/cron.d", "/var/spool/cron/crontabs"} {
 		f.Chmod(d, 0o755)
 	}
@@ -107,6 +115,7 @@ func NewFakeLinux(distro, version string) *Fake {
 		return "", 1
 	}
 	f.Cmds["apt-mark"] = func(*Fake, []string) (string, int) { return "", 0 }
+	f.Cmds["logger"] = func(*Fake, []string) (string, int) { return "", 0 }
 	f.pkgs["lightdm"] = "1.0"
 	f.policy["sysctl\x00net.ipv4.tcp_syncookies"] = "1"
 	f.policy["sysctl\x00net.ipv4.ip_forward"] = "0"

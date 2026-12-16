@@ -91,10 +91,11 @@ func init() {
 	check.Register(&check.Type{
 		Name: "config.setting", Category: "Service hardening", OS: allOS,
 		Summary: "Generic: a key in any text config file has an insecure value; scored when it meets the expectation. Use it for software Bluefire has no dedicated check for.",
-		Params:  append([]check.Param{str("path", "Config file.", true), fmtParam, secParam, str("title", "Answer-key title (optional).", false)}, kvParams...),
+		Params: append(append([]check.Param{str("path", "Config file.", true), fmtParam, secParam, str("title", "Answer-key title (optional).", false)}, kvParams...),
+			check.Param{Name: "absent_ok", Kind: "bool", Help: "A key that is not set (or a file that is gone) counts as fixed: use it for override files such as /etc/rc.conf.d/<service>, where deleting the line is the fix."}),
 		New: func(p P, f *Facts) check.Module {
 			m := &confModule{what: p.Str("path"), path: p.Str("path"), style: style(p), key: p.Str("key"), expect: p.Str("expect"),
-				plant: p.Str("plant"), dedupe: "config:" + p.Str("path") + ":" + p.Str("section") + ":" + strings.ToLower(p.Str("key"))}
+				plant: p.Str("plant"), absentOK: p.Bool("absent_ok"), dedupe: "config:" + p.Str("path") + ":" + p.Str("section") + ":" + strings.ToLower(p.Str("key"))}
 			if t := p.Str("title"); t != "" {
 				m.what = t
 			}
@@ -104,6 +105,8 @@ func init() {
 			Fix: func(h host.Host) error { return setFile(h, styleEquals, "/etc/default/ufw", "IPV6", "yes") }},
 			{Name: "bsd-app", OS: "freebsd", Params: P{"path": "/usr/local/etc/app.conf", "key": "debug", "expect": "false", "plant": "true"},
 				Fix: func(h host.Host) error { return setFile(h, styleEquals, "/usr/local/etc/app.conf", "debug", "false") }},
+			{Name: "bsd-override", OS: "freebsd", Params: P{"path": "/etc/rc.conf.d/sshd", "key": "sshd_flags", "expect": "!~PermitRootLogin", "plant": "-o PermitRootLogin=yes", "absent_ok": true},
+				Fix: func(h host.Host) error { return h.Remove("/etc/rc.conf.d/sshd") }},
 			{Name: "win-ini", OS: "windows", Params: P{"path": `C:\inetpub\app.ini`, "format": "ini", "section": "security", "key": "debug", "expect": "false", "plant": "true"},
 				Fix: func(h host.Host) error {
 					return setFile(h, iniStyle{"security"}, `C:\inetpub\app.ini`, "debug", "false")

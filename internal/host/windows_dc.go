@@ -195,3 +195,41 @@ func adminSDHolderPS(u string) string {
 	return "Import-Module ActiveDirectory; $dom = Get-ADDomain; $d = 'AD:\\CN=AdminSDHolder,CN=System,' + $dom.DistinguishedName; " +
 		"$n = $dom.NetBIOSName + '\\' + " + psq(u) + "; "
 }
+
+// dcsyncPS sets $d (the domain root's AD: path), $n (DOMAIN\user) and $g (the
+// two directory-replication extended rights a DCSync attack needs).
+func dcsyncPS(u string) string {
+	return "Import-Module ActiveDirectory; $dom = Get-ADDomain; $d = 'AD:\\' + $dom.DistinguishedName; $n = $dom.NetBIOSName + '\\' + " + psq(u) + "; " +
+		"$g = @('1131f6aa-9c07-11d1-f79f-00c04fc2dcd2', '1131f6ad-9c07-11d1-f79f-00c04fc2dcd2'); "
+}
+
+func (w *Windows) dcsyncGet(u string) (string, error) {
+	out, err := w.ps(dcsyncPS(u) + "[string]([bool]@((Get-Acl $d).Access | Where-Object { $_.IdentityReference.Value -eq $n -and $_.AccessControlType -eq 'Allow' -and $g -contains $_.ObjectType.ToString() }).Count)")
+	return strings.TrimSpace(out), err
+}
+
+func (w *Windows) dcsyncSet(u, value string) error {
+	script := dcsyncPS(u) + "$acl = Get-Acl $d; "
+	if strings.EqualFold(value, "true") {
+		script += "$sid = (Get-ADUser " + psq(u) + ").SID; foreach ($x in $g) { $acl.AddAccessRule((New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, 'ExtendedRight', 'Allow', [guid]$x))) }; "
+	} else {
+		script += "@($acl.Access | Where-Object { $_.IdentityReference.Value -eq $n -and $g -contains $_.ObjectType.ToString() }) | ForEach-Object { [void]$acl.RemoveAccessRule($_) }; "
+	}
+	_, err := w.ps(script + "Set-Acl -Path $d -AclObject $acl")
+	return err
+}
+
+// gpoRegBump makes a domain policy apply a changed Machine\Registry.pol:
+// registers the registry extension on the policy if needed and bumps its version.
+func (w *Windows) gpoRegBump(guid string) error {
+	_, err := w.ps(`$g=` + psq(guid) + `
+$root = "$env:windir\SYSVOL\domain\Policies\$g"
+$dn = "CN=$g,CN=Policies,CN=System,$((Get-ADDomain).DistinguishedName)"
+$ext = [string](Get-ADObject $dn -Properties gPCMachineExtensionNames).gPCMachineExtensionNames
+if ($ext -notlike '*35378EAC-683F-11D2-A89A-00C04FBBCFA2*') {
+  $ext = -join (@([regex]::Matches($ext, '\[[^\]]+\]') | ForEach-Object Value) + '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]' | Sort-Object)
+  Set-ADObject $dn -Replace @{gPCMachineExtensionNames = $ext}
+}
+` + gpoBump)
+	return err
+}

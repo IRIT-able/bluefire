@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Linux drives a Debian-family system.
@@ -498,6 +500,9 @@ func (l *Linux) PolicyGet(domain, key string) (string, error) {
 		}
 		return v, err
 	}
+	if domain == "xattr" {
+		return xattrGet(key)
+	}
 	if domain != "sysctl" {
 		return "", ErrUnsupported
 	}
@@ -516,6 +521,9 @@ func (l *Linux) PolicySet(domain, key, value string) error {
 		}
 		_, err := l.dconf(user, "write", key, value)
 		return err
+	}
+	if domain == "xattr" {
+		return xattrSet(key, value)
 	}
 	if domain != "sysctl" {
 		return ErrUnsupported
@@ -537,3 +545,6 @@ func (l *Linux) SetPkgCache(dir string) { l.DebCache = dir }
 
 // SetHash writes a raw shadow hash (used to restore a password on revert).
 func (l *Linux) SetHash(user, hash string) error { return l.must("usermod", "-p", hash, user) }
+
+// errNoAttr is what getxattr(2) returns for a missing attribute.
+const errNoAttr = unix.ENODATA

@@ -147,26 +147,49 @@ func init() {
 type chromeSetting struct {
 	label, pref, expect, plant string
 	policy, policyExpect       string
+	edge                       bool // Microsoft Edge (Chromium) instead of Google Chrome
 	f                          *Facts
 }
 
 const chromePolicyKey = `HKLM\SOFTWARE\Policies\Google\Chrome`
+const edgePolicyKey = `HKLM\SOFTWARE\Policies\Microsoft\Edge`
+
+func (m *chromeSetting) name() string {
+	if m.edge {
+		return "Edge"
+	}
+	return "Chrome"
+}
+
+func (m *chromeSetting) policyKey() string {
+	if m.edge {
+		return edgePolicyKey
+	}
+	return chromePolicyKey
+}
 
 func (m *chromeSetting) prefsPath(h host.Host) string {
 	home := host.HomeOf(h, m.f.You)
 	if !host.Exists(h, home) { // no profile yet: new profiles are copied from Default
 		home = `C:\Users\Default`
 	}
+	if m.edge {
+		return host.Join(h, home, `AppData\Local\Microsoft\Edge\User Data\Default\Preferences`)
+	}
 	return host.Join(h, home, `AppData\Local\Google\Chrome\User Data\Default\Preferences`)
 }
 
 func (m *chromeSetting) Describe() Desc {
-	fix := "Chrome → Settings → " + m.label + ", or set " + m.pref + " in the profile"
+	fix := m.name() + " → Settings → " + m.label + ", or set " + m.pref + " in the profile"
 	if m.policy != "" {
-		fix += ", or the Chrome policy " + m.policy + " = " + m.policyExpect + " under " + chromePolicyKey
+		fix += ", or the " + m.name() + " policy " + m.policy + " = " + m.policyExpect + " under " + m.policyKey()
 	}
-	return Desc{Title: "Chrome: " + m.label, Fix: fix + ".", Changes: []string{"set " + m.pref + " = " + m.plant + " in the (you) user's Chrome profile"},
-		Dedupe: "chrome:" + m.pref}
+	dd := "chrome:" + m.pref
+	if m.edge {
+		dd = "edge:" + m.pref
+	}
+	return Desc{Title: m.name() + ": " + m.label, Fix: fix + ".", Changes: []string{"set " + m.pref + " = " + m.plant + " in the (you) user's " + m.name() + " profile"},
+		Dedupe: dd}
 }
 
 func (m *chromeSetting) Inject(c *Ctx) error {
@@ -189,17 +212,17 @@ func (m *chromeSetting) Inject(c *Ctx) error {
 
 func (m *chromeSetting) Check(c *Ctx) (check.State, string) {
 	if m.policy != "" {
-		if v, ok, _ := c.Host.RegGet(chromePolicyKey, m.policy); ok && matches(m.policyExpect, v) {
-			return check.Pass, ev("Chrome policy %s = %s", m.policy, v)
+		if v, ok, _ := c.Host.RegGet(m.policyKey(), m.policy); ok && matches(m.policyExpect, v) {
+			return check.Pass, ev("%s policy %s = %s", m.name(), m.policy, v)
 		}
 	}
 	doc := map[string]any{}
 	if json.Unmarshal([]byte(host.ReadString(c.Host, m.prefsPath(c.Host))), &doc) != nil {
-		return check.Fail, "the Chrome profile has no readable Preferences file"
+		return check.Fail, "the " + m.name() + " profile has no readable Preferences file"
 	}
 	v, ok := jsonGet(doc, strings.Split(m.pref, "."))
 	if !ok {
-		return check.Fail, m.pref + " is not set (Chrome's default applies)"
+		return check.Fail, m.pref + " is not set (" + m.name() + "'s default applies)"
 	}
 	s := fmt.Sprint(v)
 	if f, ok := v.(float64); ok {
@@ -237,10 +260,11 @@ func init() {
 			str("pref", "Dot path in the Preferences JSON, e.g. `safebrowsing.enabled`.", true),
 			str("expect", "Expected value (`true`, `false`, a number).", true), str("plant", "Value to plant.", true),
 			str("policy", "Optional Chrome policy name that also satisfies the check (HKLM\\SOFTWARE\\Policies\\Google\\Chrome).", false),
-			str("policy_expect", "Value the policy must have.", false)},
+			str("policy_expect", "Value the policy must have.", false),
+			{Name: "browser", Kind: "enum", Enum: []string{"chrome", "edge"}, Default: "chrome", Help: "Google Chrome, or Microsoft Edge (same Preferences format; policy under HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge)."}},
 		New: func(p P, f *Facts) check.Module {
 			return &chromeSetting{label: p.Str("label"), pref: p.Str("pref"), expect: p.Str("expect"), plant: p.Str("plant"),
-				policy: p.Str("policy"), policyExpect: p.Str("policy_expect"), f: f}
+				policy: p.Str("policy"), policyExpect: p.Str("policy_expect"), edge: p.Str("browser") == "edge", f: f}
 		},
 		Fixtures: []check.Fixture{
 			{Name: "profile", Params: P{"label": "Safe Browsing on", "pref": "safebrowsing.enabled", "expect": "true", "plant": "false"},
@@ -256,6 +280,18 @@ func init() {
 					doc := map[string]any{}
 					json.Unmarshal([]byte(host.ReadString(h, p)), &doc)
 					jsonSet(doc, []string{"safebrowsing", "enabled"}, true)
+					b, _ := json.Marshal(doc)
+					return h.WriteFile(p, b, 0o644)
+				}},
+			{Name: "edge", Params: P{"label": "SmartScreen on", "pref": "smartscreen.enabled", "expect": "true", "plant": "false", "browser": "edge"},
+				Fix: func(h host.Host) error {
+					p := `C:\Users\Default\AppData\Local\Microsoft\Edge\User Data\Default\Preferences`
+					if q := `C:\Users\kestrel\AppData\Local\Microsoft\Edge\User Data\Default\Preferences`; host.Exists(h, q) {
+						p = q
+					}
+					doc := map[string]any{}
+					json.Unmarshal([]byte(host.ReadString(h, p)), &doc)
+					jsonSet(doc, []string{"smartscreen", "enabled"}, true)
 					b, _ := json.Marshal(doc)
 					return h.WriteFile(p, b, 0o644)
 				}},

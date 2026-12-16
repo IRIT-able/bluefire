@@ -16,9 +16,11 @@ func NewFakeWindows(server bool) *Fake {
 		{Name: "DefaultAccount", UID: 503, Disabled: true},
 	}
 	f.groups = []Group{{Name: "Administrators", GID: 544, Members: []string{"Administrator"}}, {Name: "Users", GID: 545}, {Name: "Guests", GID: 546, Members: []string{"Guest"}}, {Name: "Remote Desktop Users", GID: 555}, {Name: "Backup Operators", GID: 551}}
-	for _, d := range []string{`C:\Windows\System32`, `C:\Users\Public`, `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp`, `C:\inetpub\wwwroot`, `C:\Program Files`, `C:\Windows\System32\Tasks`} {
+	for _, d := range []string{`C:\Windows\System32`, `C:\Users\Public`, `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp`, `C:\inetpub\wwwroot`, `C:\Program Files`, `C:\Windows\System32\Tasks`,
+		`C:\Users\Default`, `C:\Program Files\Mozilla Firefox`, `C:\Program Files\Mozilla Thunderbird`} {
 		f.MkdirAll(d, 0o755)
 	}
+	f.WriteFile(`C:\Users\Default\NTUSER.DAT`, []byte("regf"), 0o644)
 	for _, u := range []string{"kestrel", "orla", "tobias", "mina"} {
 		f.UserAdd(UserSpec{Name: u, UID: -1})
 		f.SetPassword(u, "Start#"+u+"1", "")

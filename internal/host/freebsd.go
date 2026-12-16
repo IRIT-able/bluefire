@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // FreeBSD drives a FreeBSD 15 system: accounts with pw(8), services with
@@ -398,6 +400,8 @@ func (b *FreeBSD) PkgRemove(names ...string) error {
 //	flags   a file's flags as `stat -f %Sf` prints them ("schg,uarch", "" for none)
 func (b *FreeBSD) PolicyGet(domain, key string) (string, error) {
 	switch domain {
+	case "xattr":
+		return xattrGet(key)
 	case "sysctl":
 		out, code, err := b.Run("sysctl", "-n", key)
 		if err != nil {
@@ -437,6 +441,8 @@ func (b *FreeBSD) PolicyGet(domain, key string) (string, error) {
 // a module; flags passes the value to chflags (so "schg" adds, "noschg" clears).
 func (b *FreeBSD) PolicySet(domain, key, value string) error {
 	switch domain {
+	case "xattr":
+		return xattrSet(key, value)
 	case "sysctl":
 		return b.must("sysctl", key+"="+value)
 	case "kld":
@@ -468,3 +474,6 @@ func (b *FreeBSD) run(stdin, name string, args ...string) (string, int, error) {
 func (b *FreeBSD) Run(name string, args ...string) (string, int, error) {
 	return b.run("", name, args...)
 }
+
+// errNoAttr is what extattr_get_file(2) returns for a missing attribute.
+const errNoAttr = unix.ENOATTR

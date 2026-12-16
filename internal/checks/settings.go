@@ -19,20 +19,23 @@ func setFile(h host.Host, s kv, path, key, value string) error {
 // confModule scores one key in one config file. With keep set it is the
 // penalty form: the key must keep satisfying the expectation.
 type confModule struct {
-	what    string // "SSH daemon", "login.defs"
-	path    string
-	style   kv
-	key     string
-	expect  string
-	plant   string                           // scored: the bad value to plant; keep: a good value to ensure
-	def     string                           // value in effect when the key is absent
-	read    func(h host.Host) (string, bool) // optional override of the effective-value reader
-	after   func(c *Ctx)                     // optional hook after writing (reload a daemon)
-	pkg     string                           // package to install first if the file is missing
-	keep    bool
-	dedupe  string
-	fixHint string
-	prose   string
+	what   string // "SSH daemon", "login.defs"
+	path   string
+	style  kv
+	key    string
+	expect string
+	plant  string                           // scored: the bad value to plant; keep: a good value to ensure
+	def    string                           // value in effect when the key is absent
+	read   func(h host.Host) (string, bool) // optional override of the effective-value reader
+	after  func(c *Ctx)                     // optional hook after writing (reload a daemon)
+	pkg    string                           // package to install first if the file is missing
+	keep   bool
+	// optional: the file may be absent (a drop-in); the default then applies.
+	// absentOK: a key that is set nowhere counts as fixed.
+	optional, absentOK bool
+	dedupe             string
+	fixHint            string
+	prose              string
 }
 
 func (m *confModule) effective(h host.Host) (string, bool) {
@@ -102,7 +105,10 @@ func (m *confModule) Inject(c *Ctx) error {
 func (m *confModule) Check(c *Ctx) (check.State, string) {
 	v, ok := m.effective(c.Host)
 	if !ok {
-		if !host.Exists(c.Host, m.path) {
+		if m.absentOK {
+			return check.Pass, ev("%s is not set in %s", m.key, m.path)
+		}
+		if !m.optional && !host.Exists(c.Host, m.path) {
 			return check.Fail, ev("%s does not exist", m.path)
 		}
 		if m.def == "" {
@@ -253,26 +259,42 @@ func init() {
 			str("key", "sshd_config keyword, e.g. PermitRootLogin.", true),
 			str("expect", "Expected value: exact (`no`), alternatives (`no|prohibit-password`), or comparison (`<=4`).", true),
 			str("plant", "Insecure value to plant, e.g. `yes`.", true),
+			str("file", "Plant it in this file instead of sshd_config: a drop-in that sshd_config includes, e.g. /etc/ssh/sshd_config.d/10-vendor.conf (it is read before sshd_config's own lines, so its value wins).", false),
 		},
 		Validate: func(p P, f *Facts) []string {
 			if matches(p.Str("expect"), p.Str("plant")) {
 				return []string{"plant value already satisfies expect"}
 			}
+			if fl := p.Str("file"); fl != "" && (!strings.HasPrefix(fl, "/etc/ssh/") || fl == sshdConfig) {
+				return []string{"file must be a drop-in under /etc/ssh/ other than sshd_config"}
+			}
 			return nil
 		},
 		New: func(p P, f *Facts) check.Module {
 			k := p.Str("key")
-			return &confModule{what: "SSH daemon", path: sshdConfig, style: styleSSH, key: k,
+			m := &confModule{what: "SSH daemon", path: sshdConfig, style: styleSSH, key: k,
 				expect: p.Str("expect"), plant: p.Str("plant"), def: sshDefault(f.OS, k),
 				read:  func(h host.Host) (string, bool) { return sshEffective(h, k) },
 				after: reloadSSH, dedupe: "sshd:" + strings.ToLower(k),
 				fixHint: sshHint(f.OS)}
+			if fl := p.Str("file"); fl != "" {
+				m.path, m.optional = fl, true
+				m.fixHint = " sshd reads " + fl + " through an Include line before the rest of sshd_config, and the first value it sees wins: fix it there (or delete that file)." + m.fixHint
+				return &sshDropIn{m}
+			}
+			return m
 		},
 		Fixtures: []check.Fixture{
 			{Name: "root-login", Params: P{"key": "PermitRootLogin", "expect": "no", "plant": "yes"},
 				Fix: func(h host.Host) error { return setFile(h, styleSSH, sshdConfig, "PermitRootLogin", "no") }},
 			{Name: "max-auth", Params: P{"key": "MaxAuthTries", "expect": "<=4", "plant": "12"},
 				Fix: func(h host.Host) error { return setFile(h, styleSSH, sshdConfig, "MaxAuthTries", "3") }},
+			{Name: "drop-in", OS: "linux", Params: P{"key": "PermitUserEnvironment", "expect": "no", "plant": "yes", "file": "/etc/ssh/sshd_config.d/10-vendor.conf"},
+				Fix: func(h host.Host) error { return h.Remove("/etc/ssh/sshd_config.d/10-vendor.conf") }},
+			{Name: "drop-in-edit", OS: "linux", Params: P{"key": "X11Forwarding", "expect": "no", "plant": "yes", "file": "/etc/ssh/sshd_config.d/10-vendor.conf"},
+				Fix: func(h host.Host) error {
+					return setFile(h, styleSSH, "/etc/ssh/sshd_config.d/10-vendor.conf", "X11Forwarding", "no")
+				}},
 		},
 	})
 
@@ -299,15 +321,24 @@ func init() {
 			str("key", "sysctl key, e.g. net.ipv4.tcp_syncookies (FreeBSD: security.bsd.see_other_uids).", true),
 			str("expect", "Expected value, e.g. `1`.", true),
 			str("plant", "Insecure value to plant, e.g. `0`.", true),
+			str("file", "Linux: plant it in this sysctl.d file instead of /etc/sysctl.conf, e.g. /usr/lib/sysctl.d/60-tuning.conf (files apply in name order, so a late name wins).", false),
 		},
 		Validate: func(p P, f *Facts) []string {
+			if fl := p.Str("file"); fl != "" {
+				if f.OS != "linux" {
+					return []string{"file is only for Linux (FreeBSD reads /etc/sysctl.conf and sysctl.conf.local only)"}
+				}
+				if !strings.HasSuffix(fl, ".conf") || !(strings.HasPrefix(fl, "/etc/sysctl.d/") || strings.HasPrefix(fl, "/usr/lib/sysctl.d/") || strings.HasPrefix(fl, "/run/sysctl.d/")) {
+					return []string{"file must be a .conf file in /etc/sysctl.d, /usr/lib/sysctl.d or /run/sysctl.d"}
+				}
+			}
 			if f.RoutesTraffic && (strings.HasSuffix(p.Str("key"), ".ip_forward") || strings.HasSuffix(p.Str("key"), ".forwarding")) && matches(p.Str("expect"), "0") {
 				return []string{"routes_traffic is true (the README says this machine forwards packets), so ip_forward=0 must not be scored"}
 			}
 			return nil
 		},
 		New: func(p P, f *Facts) check.Module {
-			return &sysctlCheck{key: p.Str("key"), expect: p.Str("expect"), plant: p.Str("plant"), bsd: f.OS == "freebsd"}
+			return &sysctlCheck{key: p.Str("key"), expect: p.Str("expect"), plant: p.Str("plant"), bsd: f.OS == "freebsd", file: p.Str("file")}
 		},
 		Fixtures: []check.Fixture{{Name: "syncookies", OS: "linux", Params: P{"key": "net.ipv4.tcp_syncookies", "expect": "1", "plant": "0"},
 			Fix: func(h host.Host) error {
@@ -323,13 +354,27 @@ func init() {
 				Fix: func(h host.Host) error {
 					h.PolicySet("sysctl", "net.inet.tcp.blackhole", "2")
 					return setFile(h, styleEquals, "/etc/sysctl.conf.local", "net.inet.tcp.blackhole", "2")
+				}},
+			{Name: "drop-in", OS: "linux", Params: P{"key": "kernel.kptr_restrict", "expect": ">=1", "plant": "0", "file": "/usr/lib/sysctl.d/60-tuning.conf"},
+				Setup: func(h host.Host) error { return h.PolicySet("sysctl", "kernel.kptr_restrict", "1") },
+				Fix: func(h host.Host) error {
+					h.PolicySet("sysctl", "kernel.kptr_restrict", "2")
+					return h.Remove("/usr/lib/sysctl.d/60-tuning.conf")
 				}}},
 	})
 }
 
 type sysctlCheck struct {
 	key, expect, plant string
-	bsd                bool // FreeBSD: key=value lines (rc.d/sysctl splits on blanks), no sysctl.d
+	bsd                bool   // FreeBSD: key=value lines (rc.d/sysctl splits on blanks), no sysctl.d
+	file               string // Linux: plant in this sysctl.d file instead of sysctl.conf
+}
+
+func (m *sysctlCheck) plantPath() string {
+	if m.file != "" {
+		return m.file
+	}
+	return sysctlConf
 }
 
 // style is how the configuration files are written: FreeBSD's rc.d/sysctl
@@ -351,7 +396,7 @@ func (m *sysctlCheck) Describe() Desc {
 	}
 	return Desc{Title: ev("Kernel parameter %s set to %s", m.key, expectText(m.expect)),
 		Fix:     ev("Set `%s = <value>` (%s) in /etc/sysctl.conf or a file in /etc/sysctl.d/, then run `sudo sysctl --system`.", m.key, expectText(m.expect)),
-		Changes: []string{ev("set %s = %s in %s and in the running kernel", m.key, m.plant, sysctlConf)}, Dedupe: "sysctl:" + m.key}
+		Changes: []string{ev("set %s = %s in %s and in the running kernel", m.key, m.plant, m.plantPath())}, Dedupe: "sysctl:" + m.key}
 }
 
 // configured returns the value the sysctl configuration files will apply at
@@ -398,7 +443,14 @@ func (m *sysctlCheck) Inject(c *Ctx) error {
 			c.Stash["runtime"] = cur
 		}
 	}
-	return plantConf(c, m.style(), sysctlConf, m.key, m.plant)
+	if err := plantConf(c, m.style(), m.plantPath(), m.key, m.plant); err != nil {
+		return err
+	}
+	if v, ok := m.configured(c.Host); !ok || v != m.plant {
+		m.Revert(c)
+		return ev2("%s = %s in %s is overridden by a later sysctl file (%q)", m.key, m.plant, m.plantPath(), v)
+	}
+	return nil
 }
 
 func (m *sysctlCheck) Check(c *Ctx) (check.State, string) {
@@ -425,5 +477,21 @@ func (m *sysctlCheck) Revert(c *Ctx) error {
 	if v, ok := c.Stash["runtime"]; ok {
 		c.Host.PolicySet("sysctl", m.key, v)
 	}
-	return revertConf(c, m.style(), sysctlConf, m.key)
+	return revertConf(c, m.style(), m.plantPath(), m.key)
+}
+
+// sshDropIn plants an sshd keyword in an included drop-in file. sshd takes
+// the first value it reads, so the drop-in must really be included before
+// any other line that sets the keyword; the build refuses if it is not.
+type sshDropIn struct{ *confModule }
+
+func (m *sshDropIn) Inject(c *Ctx) error {
+	if err := m.confModule.Inject(c); err != nil {
+		return err
+	}
+	if v, ok := sshEffective(c.Host, m.key); !ok || v != m.plant {
+		m.confModule.Revert(c)
+		return ev2("%s is not read before every other %s line (is it included by %s?)", m.path, m.key, sshdConfig)
+	}
+	return nil
 }

@@ -18,7 +18,7 @@ func NewFakeFreeBSD() *Fake {
 		{Name: "games", GID: 13}, {Name: "staff", GID: 20}, {Name: "sshd", GID: 22}, {Name: "www", GID: 80}, {Name: "video", GID: 44}}
 	for _, d := range []string{"/root", "/etc", "/etc/defaults", "/etc/rc.d", "/etc/cron.d", "/etc/ssh", "/etc/pam.d", "/home", "/tmp", "/var/tmp",
 		"/var/cron/tabs", "/var/log", "/boot", "/boot/defaults", "/boot/loader.conf.d", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin",
-		"/usr/local/etc", "/usr/local/etc/rc.d", "/usr/local/etc/sudoers.d", "/usr/local/etc/cron.d", "/srv"} {
+		"/usr/local/etc", "/usr/local/etc/rc.d", "/usr/local/etc/sudoers.d", "/usr/local/etc/cron.d", "/srv", "/etc/rc.conf.d", "/etc/mail", "/usr/local/libexec", "/var/db", "/usr/libexec", "/usr/local/lib", "/usr/local/lib/firefox", "/usr/local/share/certs"} {
 		f.MkdirAll(d, 0o755)
 	}
 	for _, u := range []string{"kestrel", "orla", "tobias", "mina"} {
@@ -50,6 +50,11 @@ func NewFakeFreeBSD() *Fake {
 		"/bin/sh":                     "\x7fELF-sh",
 		"/usr/bin/find":               "\x7fELF-find",
 		"/usr/local/bin/bash":         "\x7fELF-bash",
+		"/usr/bin/sockstat":           "\x7fELF-sockstat",
+		"/etc/pam.d/su":               "auth\t\tsufficient\tpam_rootok.so\t\tno_warn\nauth\t\tsufficient\tpam_self.so\t\tno_warn\nauth\t\trequisite\tpam_group.so\t\tno_warn group=wheel root_only fail_safe ruser\nauth\t\tinclude\t\tsystem\naccount\t\tinclude\t\tsystem\nsession\t\trequired\tpam_permit.so\n",
+		"/etc/mail/aliases":           "# Basic system aliases\nMAILER-DAEMON: postmaster\npostmaster: root\n",
+		"/etc/ttys":                   "console\tnone\t\t\t\tunknown\toff secure\nttyv0\t\"/usr/libexec/getty Pc\"\t\txterm\ton  secure\n",
+		"/etc/inetd.conf":             "#ftp\tstream\ttcp\tnowait\troot\t/usr/libexec/ftpd\tftpd -l\n#tftp\tdgram\tudp\twait\troot\t/usr/libexec/tftpd\ttftpd -l -s /tftpboot\n",
 	}
 	for p, c := range files {
 		f.WriteFile(p, []byte(c), 0o644)
@@ -57,7 +62,7 @@ func NewFakeFreeBSD() *Fake {
 	f.Chmod("/etc/master.passwd", 0o600)
 	f.Chmod("/usr/local/etc/sudoers", 0o440)
 	f.Chmod("/usr/local/etc/doas.conf", 0o600)
-	for _, p := range []string{"/usr/bin/true", "/bin/sh", "/usr/bin/find", "/usr/local/bin/bash"} {
+	for _, p := range []string{"/usr/bin/true", "/bin/sh", "/usr/bin/find", "/usr/local/bin/bash", "/usr/bin/sockstat"} {
 		f.Chmod(p, 0o755)
 	}
 	f.Chmod("/var/cron/tabs", 0o700)
@@ -69,6 +74,7 @@ func NewFakeFreeBSD() *Fake {
 	}
 	f.AddService("inetd", Disabled, false)
 	f.AddService("sendmail", Disabled, false)
+	f.AddService("ntpd", Disabled, false)
 	f.Catalog = map[string]FakePkg{
 		"vsftpd":         {Services: []string{"vsftpd"}, Files: map[string]string{"/usr/local/etc/vsftpd.conf": "listen=YES\nanonymous_enable=NO\nlocal_enable=YES\n"}},
 		"net-snmp":       {Services: []string{"snmpd"}},
@@ -88,5 +94,9 @@ func NewFakeFreeBSD() *Fake {
 	f.policy["sysctl\x00net.inet.ip.forwarding"] = "0"
 	f.policy["sysctl\x00kern.securelevel"] = "-1"
 	f.policy["kld\x00pf"] = "1"
+	ok := func(*Fake, []string) (string, int) { return "", 0 }
+	for _, c := range []string{"logger", "cap_mkdb", "newaliases"} {
+		f.Cmds[c] = ok
+	}
 	return f
 }

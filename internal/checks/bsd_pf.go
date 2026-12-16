@@ -84,6 +84,45 @@ func pfPassLine(content string, port string) string {
 	return ""
 }
 
+var (
+	pfLoadAnchor = regexp.MustCompile(`^load\s+anchor\s+"?([^"\s]+)"?\s+from\s+"([^"]+)"`)
+	pfAnchorCall = regexp.MustCompile(`^anchor\s+"?([^"\s{]+)"?`)
+	pfInclude    = regexp.MustCompile(`^include\s+"([^"]+)"`)
+)
+
+// pfEffective is pf.conf plus the files whose rules it really evaluates:
+// `include` files, and anchor files that are both loaded (`load anchor … from`)
+// and called (`anchor "name"`).
+func pfEffective(h host.Host) string {
+	conf := host.ReadString(h, pfConf)
+	out := conf
+	loaded, called := map[string]string{}, map[string]bool{}
+	for _, l := range strings.Split(conf, "\n") {
+		if i := strings.Index(l, "#"); i >= 0 {
+			l = l[:i]
+		}
+		l = strings.TrimSpace(l)
+		if m := pfLoadAnchor.FindStringSubmatch(l); m != nil {
+			loaded[m[1]] = m[2]
+		} else if m := pfAnchorCall.FindStringSubmatch(l); m != nil {
+			called[m[1]] = true
+		} else if m := pfInclude.FindStringSubmatch(l); m != nil {
+			out += "\n" + host.ReadString(h, m[1])
+		}
+	}
+	names := make([]string, 0, len(loaded))
+	for n := range loaded {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if called[n] {
+			out += "\n" + host.ReadString(h, loaded[n])
+		}
+	}
+	return out
+}
+
 func contains(xs []string, x string) bool {
 	for _, y := range xs {
 		if y == x {
@@ -117,10 +156,18 @@ func init() {
 	})
 	check.Register(&check.Type{
 		Name: "bsd.pf_extra_rule", Category: "Kernel and network", OS: freebsd,
-		Summary:  "/etc/pf.conf lets in a port no required service uses (telnet, an old backdoor port); scored when no pass rule admits it any more.",
-		Params:   []check.Param{{Name: "port", Kind: "int", Required: true, Help: "TCP port the planted `pass in quick` rule opens."}},
-		Validate: pfOnly,
-		New:      func(p P, f *Facts) check.Module { return &pfRule{port: strconv.Itoa(p.Int("port"))} },
+		Summary: "/etc/pf.conf lets in a port no required service uses (telnet, an old backdoor port); scored when no pass rule admits it any more.",
+		Params: []check.Param{{Name: "port", Kind: "int", Required: true, Help: "TCP port the planted `pass in quick` rule opens."},
+			str("anchor", "Hide the rule in an anchor instead: /etc/pf.anchors/<anchor> holds it, and pf.conf gets `anchor \"<anchor>\"` plus `load anchor \"<anchor>\" from …`.", false)},
+		Validate: func(p P, f *Facts) []string {
+			if a := p.Str("anchor"); a != "" && !regexp.MustCompile(`^[A-Za-z0-9_.-]+$`).MatchString(a) {
+				return []string{"anchor must be a plain name (letters, digits, _ . -)"}
+			}
+			return pfOnly(p, f)
+		},
+		New: func(p P, f *Facts) check.Module {
+			return &pfRule{port: strconv.Itoa(p.Int("port")), anchor: p.Str("anchor")}
+		},
 		Fixtures: []check.Fixture{{Name: "telnet", Params: P{"port": 23}, Fix: func(h host.Host) error {
 			var keep []string
 			for _, l := range strings.Split(host.ReadString(h, pfConf), "\n") {
@@ -129,7 +176,19 @@ func init() {
 				}
 			}
 			return writeKeep(h, pfConf, strings.Join(keep, "\n"), 0o644)
-		}}},
+		}},
+			{Name: "anchor", Params: P{"port": 4747, "anchor": "vendor-maint"}, Fix: func(h host.Host) error {
+				return h.WriteFile("/etc/pf.anchors/vendor-maint", []byte("# emptied\n"), 0o644)
+			}},
+			{Name: "anchor-unref", Params: P{"port": 4748, "anchor": "vendor-maint"}, Fix: func(h host.Host) error {
+				var keep []string
+				for _, l := range strings.Split(host.ReadString(h, pfConf), "\n") {
+					if !strings.HasPrefix(l, "anchor ") {
+						keep = append(keep, l)
+					}
+				}
+				return writeKeep(h, pfConf, strings.Join(keep, "\n"), 0o644)
+			}}},
 	})
 	check.Register(&check.Type{
 		Name: "bsd.pf_required_rule", Category: "Kernel and network", OS: freebsd, Penalty: true,
@@ -182,7 +241,10 @@ func (m *pfEnabled) Revert(c *Ctx) error {
 type pfRule struct {
 	port     string
 	required bool
+	anchor   string // scored rule planted in /etc/pf.anchors/<anchor>
 }
+
+func (m *pfRule) anchorFile() string { return "/etc/pf.anchors/" + m.anchor }
 
 func (m *pfRule) line() string { return "pass in quick proto tcp to port " + m.port + " keep state" }
 func (m *pfRule) Describe() Desc {
@@ -190,6 +252,12 @@ func (m *pfRule) Describe() Desc {
 		return Desc{Title: "pf no longer lets in port " + m.port + " of a critical service",
 			Fix:     "Keep a `pass in` rule for port " + m.port + " in /etc/pf.conf; the README names a service that needs it. Reload with `sudo pfctl -f /etc/pf.conf`.",
 			Changes: []string{"ensure /etc/pf.conf passes port " + m.port}, Dedupe: "pf:keep:" + m.port}
+	}
+	if m.anchor != "" {
+		return Desc{Title: "Removed the pf anchor rule that opened port " + m.port,
+			Fix: "pf.conf calls the anchor \"" + m.anchor + "\" and loads it from " + m.anchorFile() + ", whose `pass in quick` rule admits port " + m.port +
+				". Delete that rule (or the `anchor`/`load anchor` lines), then `sudo pfctl -f /etc/pf.conf`. `pfctl -sr` does not show anchored rules; `pfctl -a '*' -sr` does.",
+			Changes: []string{"write `" + m.line() + "` to " + m.anchorFile(), "add `anchor \"" + m.anchor + "\"` and `load anchor` lines to /etc/pf.conf"}, Dedupe: "pf:rule:" + m.port}
 	}
 	return Desc{Title: "Removed the pf rule that opened port " + m.port,
 		Fix:     "Delete the `pass` rule for port " + m.port + " from /etc/pf.conf (macros such as $tcp_services can hide it), then `sudo pfctl -f /etc/pf.conf`.",
@@ -199,11 +267,24 @@ func (m *pfRule) Inject(c *Ctx) error {
 	if !host.Exists(c.Host, pfConf) {
 		return ev2("%s does not exist; the base image must ship a pf ruleset", pfConf)
 	}
-	passed := pfPassLine(host.ReadString(c.Host, pfConf), m.port) != ""
+	passed := pfPassLine(pfEffective(c.Host), m.port) != ""
 	if !m.required && passed {
 		return ev2("%s already lets in port %s; pick a port the base ruleset blocks", pfConf, m.port)
 	}
 	if m.required && passed {
+		return nil
+	}
+	if m.anchor != "" {
+		if err := plantFile(c, "a", m.anchorFile(), []byte("# vendor maintenance access\n"+m.line()+"\n"), 0o644, ""); err != nil {
+			return err
+		}
+		if err := appendLine(c, "f", pfConf, `anchor "`+m.anchor+`"`, "", "", 0o644); err != nil {
+			return err
+		}
+		if err := appendLine(c, "g", pfConf, `load anchor "`+m.anchor+`" from "`+m.anchorFile()+`"`, "", "", 0o644); err != nil {
+			return err
+		}
+		reloadPF(c)
 		return nil
 	}
 	if err := appendLine(c, "f", pfConf, m.line(), "", "", 0o644); err != nil {
@@ -213,7 +294,7 @@ func (m *pfRule) Inject(c *Ctx) error {
 	return nil
 }
 func (m *pfRule) Check(c *Ctx) (check.State, string) {
-	l := pfPassLine(host.ReadString(c.Host, pfConf), m.port)
+	l := pfPassLine(pfEffective(c.Host), m.port)
 	switch {
 	case l != "" && m.required:
 		return check.Pass, "port " + m.port + " is passed by: " + l
@@ -228,8 +309,18 @@ func (m *pfRule) Revert(c *Ctx) error {
 	if _, ok := c.Stash["f"]; !ok {
 		return nil
 	}
+	if _, ok := c.Stash["g"]; ok {
+		if err := removeLine(c, "g", pfConf); err != nil {
+			return err
+		}
+	}
 	if err := removeLine(c, "f", pfConf); err != nil {
 		return err
+	}
+	if c.Stash["a.path"] != "" && host.Exists(c.Host, c.Stash["a.path"]) {
+		if err := unplantFile(c, "a"); err != nil {
+			return err
+		}
 	}
 	reloadPF(c)
 	return nil

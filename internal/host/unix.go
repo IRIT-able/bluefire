@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // File and process helpers shared by the Linux and FreeBSD hosts. h is the
@@ -236,4 +238,32 @@ func uxRun(limit time.Duration, env []string, stdin string, name string, args ..
 		return string(out), -1, err
 	}
 	return string(out), 0, nil
+}
+
+// xattrGet and xattrSet implement the "xattr" policy store on Linux and
+// FreeBSD: key is "<path>\x00<name>" for the extended attribute user.<name>.
+// An empty value removes the attribute.
+func xattrGet(key string) (string, error) {
+	path, name, _ := strings.Cut(key, "\x00")
+	buf := make([]byte, 64*1024)
+	n, err := unix.Getxattr(path, "user."+name, buf)
+	if err != nil {
+		if errors.Is(err, errNoAttr) || errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%s: %w", key, ErrNotExist)
+		}
+		return "", err
+	}
+	return string(buf[:n]), nil
+}
+
+func xattrSet(key, value string) error {
+	path, name, _ := strings.Cut(key, "\x00")
+	if value == "" {
+		err := unix.Removexattr(path, "user."+name)
+		if err != nil && (errors.Is(err, errNoAttr) || errors.Is(err, os.ErrNotExist)) {
+			return nil
+		}
+		return err
+	}
+	return unix.Setxattr(path, "user."+name, []byte(value), 0)
 }

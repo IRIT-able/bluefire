@@ -120,6 +120,13 @@ Domain controller: an ordinary user has Full Control of the AdminSDHolder object
 - Kind: scored · OS: windows
 - `user` (string, required): Account given Full Control.
 
+### `win.ad_dcsync`
+
+Domain controller: an ordinary user holds the two directory-replication rights on the domain (Replicating Directory Changes and … All), enough to pull every password hash with DCSync; scored when the entries are gone.
+
+- Kind: scored · OS: windows
+- `user` (string, required): Account given the rights.
+
 ### `win.ad_spn`
 
 Domain controller: an ordinary user account carries a service principal name, so any domain user can request a ticket for it and crack its password offline (Kerberoasting); scored when the SPN is removed.
@@ -144,6 +151,33 @@ A README user is in a privileged group (Domain Admins, Enterprise Admins, Backup
 
 ## Application security
 
+### `libreoffice.setting`
+
+A LibreOffice option is weakened in a user's registrymodifications.xcu (the file Tools > Options writes), e.g. macro security set to Low; scored when the user's profile no longer holds the unsafe value.
+
+- Kind: scored · OS: linux, windows, freebsd
+- `user` (string): Whose LibreOffice profile (default: the competitor's account).
+- `node` (string, required): Configuration node (oor:path), e.g. /org.openoffice.Office.Common/Security/Scripting.
+- `prop` (string, required): Property, e.g. MacroSecurityLevel.
+- `expect` (string, required): Expected value, e.g. `>=2`.
+- `plant` (string, required): Value to plant.
+- `default` (string, required): LibreOffice's default, used when the profile no longer sets the property.
+- `label` (string, required): Answer-key wording, e.g. `Macro security level not Low`.
+
+### `mozilla.pref`
+
+A Firefox or Thunderbird security setting is weakened in a preferences file: a profile's user.js (re-applied at every start), a defaults/pref file, or an AutoConfig mozilla.cfg whose lockPref() overrides the user; scored when the file no longer sets the unsafe value.
+
+- Kind: scored · OS: linux, windows, freebsd
+- `app` (enum): Program (answer-key wording). One of: `Firefox`, `Thunderbird`. Default: `Firefox`.
+- `file` (string, required): Preferences file: e.g. /usr/lib/firefox-esr/mozilla.cfg (AutoConfig; autoconfig.js is added next to it), /usr/lib/thunderbird/defaults/pref/vendor.js, or ~user/…/user.js.
+- `key` (string, required): Preference name, e.g. security.tls.version.min.
+- `expect` (string, required): Expected value (`true`, `false`, a number, `>=3`).
+- `plant` (string, required): Value to plant.
+- `default` (string, required): The program's own default, used when the file no longer sets the key.
+- `func` (enum): Pref call to write (default: lockPref in a .cfg, user_pref in prefs.js/user.js, pref elsewhere). One of: ``, `lockPref`, `pref`, `user_pref`, `defaultPref`.
+- `label` (string, required): Answer-key wording, e.g. `TLS 1.0 no longer allowed`.
+
 ### `win.chrome_setting`
 
 A Google Chrome safety or privacy setting is off in the (you) user's Chrome profile (Preferences); scored when the profile has the expected value, or when the named Chrome policy enforces it.
@@ -155,8 +189,21 @@ A Google Chrome safety or privacy setting is off in the (you) user's Chrome prof
 - `plant` (string, required): Value to plant.
 - `policy` (string): Optional Chrome policy name that also satisfies the check (HKLM\SOFTWARE\Policies\Google\Chrome).
 - `policy_expect` (string): Value the policy must have.
+- `browser` (enum): Google Chrome, or Microsoft Edge (same Preferences format; policy under HKLM\SOFTWARE\Policies\Microsoft\Edge). One of: `chrome`, `edge`. Default: `chrome`.
 
 ## Backdoors
+
+### `win.default_profile`
+
+A value is planted in the Default user profile's hive (C:\Users\Default\NTUSER.DAT), which every new account copies at first sign-in: a Run entry, a weakened setting. Scored when the hive no longer holds it (or holds the expected value).
+
+- Kind: scored · OS: windows
+- `key` (string, required): Key inside the hive, e.g. Software\Microsoft\Windows\CurrentVersion\Run.
+- `name` (string, required): Value name.
+- `type` (enum): Value type. One of: `REG_SZ`, `REG_DWORD`. Default: `REG_SZ`.
+- `plant` (string, required): Value to plant.
+- `expect` (string): Value that also counts as fixed (default: only removing it does).
+- `label` (string, required): Answer-key line.
 
 ### `win.lsa_package`
 
@@ -164,6 +211,16 @@ An unknown DLL is registered as an LSA notification package (it would see every 
 
 - Kind: scored · OS: windows
 - `name` (string): Package name, as listed in HKLM\SYSTEM\CurrentControlSet\Control\Lsa → Notification Packages. Default: `msv1_0aux`.
+
+### `win.task_com`
+
+A hidden scheduled task runs at every logon as SYSTEM with a COM handler action (a class id whose InprocServer32 names an attacker DLL) instead of a program, so `schtasks /query` shows no command; scored when the task is gone.
+
+- Kind: scored · OS: windows
+- `task` (string, required): Task path, e.g. \Microsoft\Windows\Maintenance\WinSAT Refresh.
+- `clsid` (string, required): Class id in braces, e.g. {5C7A8B36-...}.
+- `dll` (string, required): DLL the class names (should not exist, so the task is inert).
+- `label` (string, required): Answer-key line.
 
 ## Desktop and system settings
 
@@ -222,6 +279,20 @@ A LightDM option is insecure (manual login hidden users, remote login, guest); s
 The system time zone must not be changed; penalty if it is.
 
 - Kind: penalty · OS: linux
+
+### `win.gpo_registry`
+
+An Administrative Templates setting is weakened inside a Group Policy Registry.pol file (local Computer or User policy, the Default Domain Policy or the Default Domain Controllers Policy) as well as in the registry; scored when the policy file no longer sets the unsafe value and the registry (computer settings) meets the expectation. Fixing only the registry is undone at the next refresh. Do not combine with win.local_policy_updates.
+
+- Kind: scored · OS: windows
+- `scope` (enum): machine/user: the local Group Policy; domain: the Default Domain Policy; dc: the Default Domain Controllers Policy (both need a domain). One of: `machine`, `user`, `domain`, `dc`. Default: `machine`.
+- `key` (string, required): Registry key inside the hive, e.g. Software\Policies\Microsoft\Windows\Installer.
+- `name` (string, required): Value name, e.g. AlwaysInstallElevated.
+- `type` (enum): Value type. One of: `dword`, `sz`. Default: `dword`.
+- `plant` (string, required): Value to plant.
+- `expect` (string, required): Expected value when set, e.g. `0` or `!=0`.
+- `default` (string, required): Value that applies when nothing sets it (must satisfy expect).
+- `label` (string, required): Answer-key line.
 
 ## Files and permissions
 
@@ -321,6 +392,22 @@ Writes one entry to the Application event log and asks a question answered by it
 - `id` (int): Event ID (1-1000). Default: `411`.
 - `level` (enum): Event level. One of: `information`, `warning`, `error`. Default: `warning`.
 
+### `forensics.evidence`
+
+Plants evidence somewhere a quick look misses (a compressed rotated log, an extended attribute, the system log or journal, another account's shell history, a registry value, a certificate's subject) and asks a question it answers. Evidence the build's cleanup would remove is planted again after it.
+
+- Kind: scored · OS: linux, windows, freebsd
+- `number` (int): Question number (assigned automatically in file order when omitted).
+- `question` (text, required): Question text; hint at where to look without naming the answer.
+- `answers` (list, required): Accepted answers (use ${vars} so they follow the seed).
+- `store` (enum, required): file: plain file (shell histories, notes); gzip: gzip-compressed file (rotated log); xattr: extended attribute user.<name> on path (Linux/FreeBSD); syslog: a message tagged <name> in the journal / system log (Linux/FreeBSD); registry: REG_SZ value <name> under key path (Windows, HKLM\ or HKU\.DEFAULT\); cert: PEM certificate at path whose subject is content ("CN=…, O=…, OU=…"). One of: `file`, `gzip`, `xattr`, `syslog`, `registry`, `cert`.
+- `path` (string): File (~user/… allowed), or registry key for store registry.
+- `name` (string): Attribute name (xattr), syslog tag (syslog) or value name (registry).
+- `content` (text, required): The evidence; it must contain the answer (use ${vars}).
+- `cover` (text): xattr only: content of the file if it has to be created. Default: `Quarterly figures attached.
+`.
+- `owner` (string): Owner of a planted file (default: whoever's home it is in).
+
 ### `forensics.question`
 
 A question whose answer you supply (use ${vars} so it follows the seed): the hidden user's UID, the backdoor's port, the group that contains X, the user whose cron runs Y.
@@ -378,6 +465,7 @@ The pf firewall is turned off; scored when it is enabled in rc.conf (pf_enable=Y
 
 - Kind: scored · OS: freebsd
 - `port` (int, required): TCP port the planted `pass in quick` rule opens.
+- `anchor` (string): Hide the rule in an anchor instead: /etc/pf.anchors/<anchor> holds it, and pf.conf gets `anchor "<anchor>"` plus `load anchor "<anchor>" from …`.
 
 ### `bsd.pf_required_rule`
 
@@ -422,6 +510,7 @@ A kernel parameter is insecure; scored when the configured (and, where readable,
 - `key` (string, required): sysctl key, e.g. net.ipv4.tcp_syncookies (FreeBSD: security.bsd.see_other_uids).
 - `expect` (string, required): Expected value, e.g. `1`.
 - `plant` (string, required): Insecure value to plant, e.g. `0`.
+- `file` (string): Linux: plant it in this sysctl.d file instead of /etc/sysctl.conf, e.g. /usr/lib/sysctl.d/60-tuning.conf (files apply in name order, so a late name wins).
 
 ### `win.boot_dep`
 
@@ -498,6 +587,27 @@ A cron entry restarts a listener; scored when the entry is removed. (Inert stand
 - Kind: scored · OS: linux
 - `path` (string): Where to put the library. Default: `/usr/local/lib/libsysaudit.so`.
 
+### `backdoor.line`
+
+Generic: a line planted in any text file (a PAM stack, a udev rule, a systemd drop-in or generator, an APT hook, a mail alias, a cron or pf file, the hosts file…) runs something or weakens something; scored when no scanned file has the line active any more. (Inert stand-in: any script it names is an empty placeholder.)
+
+- Kind: scored · OS: linux, windows, freebsd
+- `path` (string, required): File the line is planted in (created with header if missing).
+- `line` (string, required): The line to plant.
+- `needle` (string): Text that identifies the line (default: the whole line). Choose something only the planted line contains.
+- `scan` (list): Files (a * in the last path element is allowed on Linux/FreeBSD) in which the needle must not be active; default: path.
+- `header` (text): Content written before the line when the file has to be created (a shebang, [Service], …).
+- `before` (string): Insert the line before the last line that is exactly this (default: append).
+- `mode` (string): Octal mode of a newly created file (755 for a generator, 440 for sudoers.d). Default: `644`.
+- `comment` (string): Characters that start a comment line in this file (e.g. `#;`, `/`). Default: `#`.
+- `script` (string): Optional inert script to plant (the program the line names).
+- `script_body` (text): Content of the inert script. Default: `#!/bin/sh
+# placeholder
+exit 0
+`.
+- `title` (string, required): Answer-key title.
+- `fix` (string): Answer-key fix text (optional).
+
 ### `backdoor.pam_hook`
 
 A PAM line runs an unknown program at every login (the classic place for a credential-stealing module); scored when the line is removed. (The program is an empty script.)
@@ -534,6 +644,15 @@ A systemd timer keeps starting a listener; scored when the timer and service are
 - Kind: scored · OS: linux
 - `port` (int, required): TCP port the inert listener binds (use a ${var} so a forensics question can ask for it).
 - `name` (string): Unit name (without suffix). Default: `network-sync`.
+
+### `file.trojan`
+
+A system program (ss, sockstat, ps, netstat, last…) was replaced by a wrapper script that runs the real one from a hidden copy and hides some of its output; scored when the genuine program is back at its path.
+
+- Kind: scored · OS: linux, freebsd
+- `path` (string, required): Program to replace, e.g. /usr/bin/ss or /usr/bin/sockstat.
+- `real` (string, required): Where the genuine program is hidden, e.g. /usr/lib/x86_64-linux-gnu/.ss-real.
+- `filter` (string): Text whose lines the wrapper hides (a port number, a process name).
 
 ### `package.must_install`
 
@@ -707,6 +826,18 @@ A permanent WMI event subscription runs a command on a timer (a stealthy persist
 
 ## Password policy
 
+### `bsd.login_conf`
+
+A capability of a login class in /etc/login.conf is weakened (umask, setenv with LD_PRELOAD, path, password settings), inserted ahead of the real one so it wins; scored when the class's effective value meets the expectation.
+
+- Kind: scored · OS: freebsd
+- `class` (string): Login class. Default: `default`.
+- `cap` (string, required): Capability, e.g. umask or setenv.
+- `expect` (string, required): Expected value, e.g. `~^0?0[2-7][2-7]$` or `!~LD_PRELOAD`.
+- `plant` (string, required): Value to plant.
+- `default` (string, required): Value when the class does not set it (the stock line's value).
+- `label` (string, required): Answer-key line.
+
 ### `policy.login_defs`
 
 A password-aging value in /etc/login.defs is weak; scored when it meets the expectation.
@@ -823,6 +954,7 @@ Generic: a key in any text config file has an insecure value; scored when it mee
 - `key` (string, required): Setting name.
 - `expect` (string, required): Expected value (`NO`, `yes|on`, `<=4`, `~regex`).
 - `plant` (string, required): Insecure value to plant.
+- `absent_ok` (bool): A key that is not set (or a file that is gone) counts as fixed: use it for override files such as /etc/rc.conf.d/<service>, where deleting the line is the fix.
 
 ### `mysql.account`
 
@@ -868,6 +1000,7 @@ An sshd_config keyword has an insecure value; scored when the effective value me
 - `key` (string, required): sshd_config keyword, e.g. PermitRootLogin.
 - `expect` (string, required): Expected value: exact (`no`), alternatives (`no|prohibit-password`), or comparison (`<=4`).
 - `plant` (string, required): Insecure value to plant, e.g. `yes`.
+- `file` (string): Plant it in this file instead of sshd_config: a drop-in that sshd_config includes, e.g. /etc/ssh/sshd_config.d/10-vendor.conf (it is read before sshd_config's own lines, so its value wins).
 
 ### `vsftpd.keep`
 
@@ -933,7 +1066,7 @@ Remote Desktop accepts connections without Network Level Authentication; scored 
 Generic: a registry value is insecure; scored when it meets the expectation. Use it for settings without a dedicated check.
 
 - Kind: scored · OS: windows
-- `key` (string, required): Key, starting with HKLM\ …
+- `key` (string, required): Key, starting with HKLM\ … (or HKU\.DEFAULT\ …, the hive the logon screen and services running as SYSTEM use)
 - `value` (string, required): Value name.
 - `expect` (string, required): Expected data.
 - `plant` (string, required): Data to plant.

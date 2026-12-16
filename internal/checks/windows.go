@@ -206,13 +206,13 @@ func init() {
 	check.Register(&check.Type{
 		Name: "win.registry", Category: "Service hardening", OS: windows,
 		Summary: "Generic: a registry value is insecure; scored when it meets the expectation. Use it for settings without a dedicated check.",
-		Params: []check.Param{str("key", `Key, starting with HKLM\ …`, true), str("value", "Value name.", true),
+		Params: []check.Param{str("key", `Key, starting with HKLM\ … (or HKU\.DEFAULT\ …, the hive the logon screen and services running as SYSTEM use)`, true), str("value", "Value name.", true),
 			str("expect", "Expected data.", true), str("plant", "Data to plant.", true),
 			{Name: "type", Kind: "enum", Enum: []string{"REG_DWORD", "REG_SZ"}, Default: "REG_DWORD", Help: "Value type."},
 			str("default", "Data Windows assumes when the value is absent (empty: absent fails).", false), str("title", "Answer-key title.", true)},
 		Validate: func(p P, f *Facts) []string {
-			if !strings.HasPrefix(strings.ToUpper(p.Str("key")), "HKLM\\") {
-				return []string{`key must start with HKLM\ (per-user hives depend on who is logged in)`}
+			if k := strings.ToUpper(p.Str("key")); !strings.HasPrefix(k, "HKLM\\") && !strings.HasPrefix(k, `HKU\.DEFAULT\`) {
+				return []string{`key must start with HKLM\ or HKU\.DEFAULT\ (other per-user hives depend on who is logged in)`}
 			}
 			return nil
 		},

@@ -541,6 +541,8 @@ func (f *Fake) PolicySet(domain, key, value string) error {
 		if value == "0" {
 			value = ""
 		}
+	case "gpobump": // a version bump: nothing to remember
+		return nil
 	case "flags": // chflags semantics: "schg,uarch" adds flags, "noschg" clears one
 		value = fakeChflags(f.policy[domain+"\x00"+strings.ToLower(key)], value)
 	}
@@ -548,7 +550,8 @@ func (f *Fake) PolicySet(domain, key, value string) error {
 		delete(f.policy, domain+"\x00"+strings.ToLower(key))
 		return nil
 	}
-	if value == "" && (strings.HasPrefix(domain, "dconf:") || domain == "wmi" || domain == "bits" || domain == "share" || domain == "acl" || domain == "task" || domain == "listen") {
+	if value == "" && (strings.HasPrefix(domain, "dconf:") || domain == "wmi" || domain == "bits" || domain == "share" || domain == "acl" || domain == "task" || domain == "listen" ||
+		domain == "xattr" || domain == "fwrule" || domain == "dcsync") {
 		delete(f.policy, domain+"\x00"+strings.ToLower(key))
 		return nil
 	}

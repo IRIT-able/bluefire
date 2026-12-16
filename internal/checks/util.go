@@ -357,9 +357,14 @@ func numeric(s string) (float64, bool) {
 //	<=4  >=14  <5  >0   numeric comparison (30s / 2m suffixes understood)
 //	!=value       anything but
 //	~regex        regular expression
+//	!~regex       anything the regular expression does not match
 func matches(expect, actual string) bool {
 	e := strings.TrimSpace(expect)
 	a := strings.TrimSpace(actual)
+	if rhs, ok := strings.CutPrefix(e, "!~"); ok {
+		re, err := regexp.Compile(strings.TrimSpace(rhs))
+		return err == nil && !re.MatchString(a)
+	}
 	for _, op := range []string{"<=", ">=", "!=", "<", ">", "~"} {
 		if !strings.HasPrefix(e, op) {
 			continue
@@ -404,6 +409,8 @@ func expectText(e string) string {
 		return "at most " + strings.TrimSpace(e[2:])
 	case strings.HasPrefix(e, ">="):
 		return "at least " + strings.TrimSpace(e[2:])
+	case strings.HasPrefix(e, "!~"):
+		return "a value not matching " + strings.TrimSpace(e[2:])
 	case strings.HasPrefix(e, "!="):
 		return "anything other than " + strings.TrimSpace(e[2:])
 	case strings.HasPrefix(e, "~"):
