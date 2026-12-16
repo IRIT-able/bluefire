@@ -252,8 +252,8 @@ checks:
   - {id: trojan-ss, type: file.trojan, points: 7, params: {path: /usr/bin/ss, real: /usr/lib/x86_64-linux-gnu/.ss.real, filter: ":${hidep}"}, after: [fq-port], early_penalty: 3}
 
   # Kernel
-  - {id: k-perf, type: sysctl.setting, points: 4, params: {key: kernel.perf_event_paranoid, expect: ">=2", plant: "-1", file: /usr/lib/sysctl.d/99-zz-perf-tuning.conf}}
-  - {id: k-regular, type: sysctl.setting, points: 4, params: {key: fs.protected_regular, expect: ">=1", plant: "0", file: /etc/sysctl.d/60-portal-cache.conf}}
+  - {id: k-perf, type: sysctl.setting, points: 4, params: {key: kernel.perf_event_paranoid, expect: ">=2", plant: "-1", file: /usr/lib/sysctl.d/zz-perf-tuning.conf}}
+  - {id: k-regular, type: sysctl.setting, points: 4, params: {key: fs.protected_regular, expect: ">=1", plant: "0", file: /etc/sysctl.d/zz-portal-cache.conf}}
 
   # Applications
   - {id: ff-tls, type: mozilla.pref, points: 5, params: {file: /usr/lib/firefox-esr/mozilla.cfg, key: security.tls.version.min, expect: ">=3", plant: "1", default: "3", label: "Firefox ESR no longer forced to allow TLS 1.0"}}

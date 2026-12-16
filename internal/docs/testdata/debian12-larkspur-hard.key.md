@@ -213,13 +213,13 @@
 
 - Check: `k-perf` (`sysctl.setting`, Kernel and network)
 - How to fix: Set `kernel.perf_event_paranoid = <value>` (at least 2) in /etc/sysctl.conf or a file in /etc/sysctl.d/, then run `sudo sysctl --system`.
-- Planted by the build: set kernel.perf_event_paranoid = -1 in /usr/lib/sysctl.d/99-zz-perf-tuning.conf and in the running kernel
+- Planted by the build: set kernel.perf_event_paranoid = -1 in /usr/lib/sysctl.d/zz-perf-tuning.conf and in the running kernel
 
 ### 24. Kernel parameter fs.protected_regular set to at least 1 — +4 pts
 
 - Check: `k-regular` (`sysctl.setting`, Kernel and network)
 - How to fix: Set `fs.protected_regular = <value>` (at least 1) in /etc/sysctl.conf or a file in /etc/sysctl.d/, then run `sudo sysctl --system`.
-- Planted by the build: set fs.protected_regular = 0 in /etc/sysctl.d/60-portal-cache.conf and in the running kernel
+- Planted by the build: set fs.protected_regular = 0 in /etc/sysctl.d/zz-portal-cache.conf and in the running kernel
 
 ### 25. Firefox: Firefox ESR no longer forced to allow TLS 1.0 — +5 pts
 

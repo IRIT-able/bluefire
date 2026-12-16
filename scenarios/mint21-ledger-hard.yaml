@@ -191,7 +191,7 @@ checks:
       script: /usr/local/sbin/ledger-motd
       title: "A message-of-the-day script no longer starts an unknown program as root at every SSH sign-in"
   - {id: trojan-last, type: file.trojan, points: 7, params: {path: /usr/bin/last, real: /usr/lib/x86_64-linux-gnu/.last.real, filter: "${atkip}"}}
-  - {id: k-ptrace, type: sysctl.setting, points: 4, params: {key: kernel.yama.ptrace_scope, expect: ">=1", plant: "0", file: /etc/sysctl.d/99-zz-debugger.conf}}
+  - {id: k-ptrace, type: sysctl.setting, points: 4, params: {key: kernel.yama.ptrace_scope, expect: ">=1", plant: "0", file: /etc/sysctl.d/zz-debugger.conf}}
 
   # Desktop
   - {id: lock-on, type: desktop.dconf, points: 3, params: {key: /org/cinnamon/desktop/screensaver/lock-enabled, expect: "true", plant: "false", default: "true"}}

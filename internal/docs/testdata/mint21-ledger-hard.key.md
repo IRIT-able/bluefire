@@ -186,7 +186,7 @@
 
 - Check: `k-ptrace` (`sysctl.setting`, Kernel and network)
 - How to fix: Set `kernel.yama.ptrace_scope = <value>` (at least 1) in /etc/sysctl.conf or a file in /etc/sysctl.d/, then run `sudo sysctl --system`.
-- Planted by the build: set kernel.yama.ptrace_scope = 0 in /etc/sysctl.d/99-zz-debugger.conf and in the running kernel
+- Planted by the build: set kernel.yama.ptrace_scope = 0 in /etc/sysctl.d/zz-debugger.conf and in the running kernel
 
 ### 23. Desktop setting lock-enabled is true — +3 pts
 
