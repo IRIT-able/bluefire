@@ -480,7 +480,8 @@
                       "never_expires",
                       "not_required",
                       "reversible",
-                      "delegation"
+                      "delegation",
+                      "protocol_transition"
                     ],
                     "type": "string"
                   },
@@ -528,6 +529,87 @@
                 },
                 "required": [
                   "user"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "win.ad_attribute"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "attribute": {
+                    "description": "LDAP attribute name, e.g. description, msDS-AllowedToDelegateTo, ms-DS-MachineAccountQuota.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "expect": {
+                    "default": "~^$",
+                    "description": "What a fixed value looks like (default: cleared). Use !~… for \"no longer contains\".",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "fix": {
+                    "description": "Answer-key fix text.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "object": {
+                    "description": "sAMAccountName of the user, group or computer (computer accounts end in $), or `domain` for the domain object.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "plant": {
+                    "description": "Value to plant (several values of a multi-valued attribute joined with ;).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "title": {
+                    "description": "Answer-key title.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "object",
+                  "attribute",
+                  "plant",
+                  "title",
+                  "fix"
                 ],
                 "type": "object"
               }
@@ -1573,6 +1655,66 @@
           "if": {
             "properties": {
               "type": {
+                "const": "file.capability"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "cap": {
+                    "default": "cap_setuid+ep",
+                    "description": "Capability set, setcap syntax (cap_setuid+ep, cap_dac_read_search+ep, cap_dac_override+ep …).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "copy_from": {
+                    "description": "Copy this binary to path first (the copy is what gets the capability).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "path": {
+                    "description": "The program (an existing binary, or where the copy goes when copy_from is set).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "title": {
+                    "description": "Answer-key title.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "path",
+                  "title"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "file.permissions"
               }
             }
@@ -2022,7 +2164,7 @@
                     "type": "array"
                   },
                   "content": {
-                    "description": "The evidence; it must contain the answer (use ${vars}).",
+                    "description": "The evidence; it must contain the answer (use ${vars}). It may encode parts with markers: {{b64:…}}, {{psenc:…}} (PowerShell -EncodedCommand), {{hex:…}}, {{rot13:…}}, {{url:…}} (percent-encoded), {{epoch:RFC3339}}, {{filetime:RFC3339}}, {{cpassword:…}} (Group Policy Preferences).",
                     "type": [
                       "string",
                       "integer",
@@ -2081,14 +2223,15 @@
                     ]
                   },
                   "store": {
-                    "description": "file: plain file (shell histories, notes); gzip: gzip-compressed file (rotated log); xattr: extended attribute user.\u003cname\u003e on path (Linux/FreeBSD); syslog: a message tagged \u003cname\u003e in the journal / system log (Linux/FreeBSD); registry: REG_SZ value \u003cname\u003e under key path (Windows, HKLM\\ or HKU\\.DEFAULT\\); cert: PEM certificate at path whose subject is content (\"CN=…, O=…, OU=…\").",
+                    "description": "file: plain file (shell histories, notes); gzip: gzip-compressed file (rotated log); xattr: extended attribute user.\u003cname\u003e on path (Linux/FreeBSD); syslog: a message tagged \u003cname\u003e in the journal / system log (Linux/FreeBSD); registry: REG_SZ value \u003cname\u003e under key path (Windows, HKLM\\ or HKU\\.DEFAULT\\); cert: PEM certificate at path whose subject is content (\"CN=…, O=…, OU=…\"); sqlite: browser history database at path (a file named History is Chrome/Edge's, anything else Firefox's places.sqlite), one visit per content line: \"url | title | 2026-03-02T22:41:00Z\".",
                     "enum": [
                       "file",
                       "gzip",
                       "xattr",
                       "syslog",
                       "registry",
-                      "cert"
+                      "cert",
+                      "sqlite"
                     ],
                     "type": "string"
                   }
@@ -2944,7 +3087,7 @@
                     ]
                   },
                   "line": {
-                    "description": "The line to plant.",
+                    "description": "The line to plant. It may encode parts with the forensics.evidence markers ({{b64:…}}, {{psenc:…}}, {{hex:…}} …); the needle is matched against the encoded line.",
                     "type": [
                       "string",
                       "integer",
@@ -5352,7 +5495,7 @@
                     ]
                   },
                   "plant": {
-                    "description": "Data to plant.",
+                    "description": "Data to plant (REG_SZ data may use the forensics.evidence markers, e.g. {{psenc:…}}).",
                     "type": [
                       "string",
                       "integer",
@@ -5393,6 +5536,95 @@
                   "value",
                   "expect",
                   "plant",
+                  "title"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "win.registry_keep"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "data": {
+                    "description": "Data to set at build time if the value does not already satisfy the expectation.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "expect": {
+                    "description": "What the data must keep matching.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "key": {
+                    "description": "Key, starting with HKLM\\ (or HKU\\.DEFAULT\\).",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "prose": {
+                    "description": "Sentence for the README that states the requirement.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "title": {
+                    "description": "Answer-key title.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  },
+                  "type": {
+                    "default": "REG_DWORD",
+                    "description": "Value type.",
+                    "enum": [
+                      "REG_DWORD",
+                      "REG_SZ"
+                    ],
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value name.",
+                    "type": [
+                      "string",
+                      "integer",
+                      "number",
+                      "boolean"
+                    ]
+                  }
+                },
+                "required": [
+                  "key",
+                  "value",
+                  "expect",
+                  "data",
                   "title"
                 ],
                 "type": "object"
@@ -5621,6 +5853,7 @@
             "user.you",
             "win.ad_account",
             "win.ad_adminsdholder",
+            "win.ad_attribute",
             "win.ad_dcsync",
             "win.ad_spn",
             "win.autologon",
@@ -5641,6 +5874,7 @@
             "win.gpo_registry",
             "bsd.chflags",
             "bsd.doas_rule",
+            "file.capability",
             "file.permissions",
             "file.prohibited",
             "file.required",
@@ -5730,6 +5964,7 @@
             "win.local_policy_updates",
             "win.rdp_nla",
             "win.registry",
+            "win.registry_keep",
             "win.remote_assistance",
             "win.smartscreen",
             "win.smb1",

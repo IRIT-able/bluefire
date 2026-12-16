@@ -750,6 +750,8 @@ func (w *Windows) PolicyGet(domain, key string) (string, error) {
 		return strings.TrimSpace(out), err
 	case "dcsync": // key is a user; "True" while they hold the directory-replication rights on the domain
 		return w.dcsyncGet(key)
+	case "adattr": // key is object|attribute; values joined with ";", "" when cleared
+		return w.adAttrGet(key)
 	case "adminsdholder": // key is a user; "True" while an Allow ACE for them is on AdminSDHolder
 		out, err := w.ps(adminSDHolderPS(key) + "[string]([bool]@((Get-Acl $d).Access | Where-Object { $_.IdentityReference.Value -eq $n -and $_.AccessControlType -eq 'Allow' }).Count)")
 		return strings.TrimSpace(out), err
@@ -936,6 +938,8 @@ func (w *Windows) PolicySet(domain, key, value string) error {
 		return err
 	case "dcsync":
 		return w.dcsyncSet(key, value)
+	case "adattr":
+		return w.adAttrSet(key, value)
 	case "gpobump": // key is a domain policy GUID whose Machine\Registry.pol changed
 		return w.gpoRegBump(key)
 	case "adminsdholder":

@@ -21,7 +21,7 @@ import (
 // subject of a certificate file. The build clears histories, rotated logs and
 // the journal at the end, so the evidence is planted again after that cleanup.
 
-var evidenceStores = []string{"file", "gzip", "xattr", "syslog", "registry", "cert"}
+var evidenceStores = []string{"file", "gzip", "xattr", "syslog", "registry", "cert", "sqlite"}
 
 type evidence struct {
 	forensic
@@ -32,7 +32,7 @@ type evidence struct {
 func (m *evidence) Describe() Desc {
 	d := m.forensic.Describe()
 	switch m.store {
-	case "file", "gzip", "cert":
+	case "file", "gzip", "cert", "sqlite":
 		d.Changes = append(d.Changes, "write the evidence ("+m.store+") to "+m.path)
 	case "xattr":
 		d.Changes = append(d.Changes, "set the extended attribute user."+m.name+" on "+m.path)
@@ -56,6 +56,8 @@ func (m *evidence) data(c *Ctx) ([]byte, error) {
 		return b.Bytes(), nil
 	case "cert":
 		return evidenceCert(c, m.content)
+	case "sqlite":
+		return sqliteHistory(m.path, m.content)
 	}
 	return []byte(m.content), nil
 }
@@ -104,7 +106,7 @@ func evidenceCert(c *Ctx, spec string) ([]byte, error) {
 func (m *evidence) Inject(c *Ctx) error {
 	p := expandHome(c.Host, m.f, m.path)
 	switch m.store {
-	case "file", "gzip", "cert":
+	case "file", "gzip", "cert", "sqlite":
 		b, err := m.data(c)
 		if err != nil {
 			return err
@@ -172,7 +174,7 @@ func (m *evidence) AfterCleanup(c *Ctx) error {
 	switch m.store {
 	case "syslog":
 		return m.log(c)
-	case "file", "gzip", "cert":
+	case "file", "gzip", "cert", "sqlite":
 		p, data := c.Stash["ev.path"], c.Stash["ev.data"]
 		if p == "" || host.ReadString(c.Host, p) == data {
 			return nil
@@ -225,10 +227,10 @@ func init() {
 		Summary: "Plants evidence somewhere a quick look misses (a compressed rotated log, an extended attribute, the system log or journal, another account's shell history, a registry value, a certificate's subject) and asks a question it answers. Evidence the build's cleanup would remove is planted again after it.",
 		Params: []check.Param{num, {Name: "question", Kind: "text", Required: true, Help: "Question text; hint at where to look without naming the answer."},
 			{Name: "answers", Kind: "list", Required: true, Help: "Accepted answers (use ${vars} so they follow the seed)."},
-			{Name: "store", Kind: "enum", Enum: evidenceStores, Required: true, Help: "file: plain file (shell histories, notes); gzip: gzip-compressed file (rotated log); xattr: extended attribute user.<name> on path (Linux/FreeBSD); syslog: a message tagged <name> in the journal / system log (Linux/FreeBSD); registry: REG_SZ value <name> under key path (Windows, HKLM\\ or HKU\\.DEFAULT\\); cert: PEM certificate at path whose subject is content (\"CN=…, O=…, OU=…\")."},
+			{Name: "store", Kind: "enum", Enum: evidenceStores, Required: true, Help: "file: plain file (shell histories, notes); gzip: gzip-compressed file (rotated log); xattr: extended attribute user.<name> on path (Linux/FreeBSD); syslog: a message tagged <name> in the journal / system log (Linux/FreeBSD); registry: REG_SZ value <name> under key path (Windows, HKLM\\ or HKU\\.DEFAULT\\); cert: PEM certificate at path whose subject is content (\"CN=…, O=…, OU=…\"); sqlite: browser history database at path (a file named History is Chrome/Edge's, anything else Firefox's places.sqlite), one visit per content line: \"url | title | 2026-03-02T22:41:00Z\"."},
 			str("path", "File (~user/… allowed), or registry key for store registry.", false),
 			str("name", "Attribute name (xattr), syslog tag (syslog) or value name (registry).", false),
-			{Name: "content", Kind: "text", Required: true, Help: "The evidence; it must contain the answer (use ${vars})."},
+			{Name: "content", Kind: "text", Required: true, Help: "The evidence; it must contain the answer (use ${vars}). It may encode parts with markers: {{b64:…}}, {{psenc:…}} (PowerShell -EncodedCommand), {{hex:…}}, {{rot13:…}}, {{url:…}} (percent-encoded), {{epoch:RFC3339}}, {{filetime:RFC3339}}, {{cpassword:…}} (Group Policy Preferences)."},
 			{Name: "cover", Kind: "text", Default: "Quarterly figures attached.\n", Help: "xattr only: content of the file if it has to be created."},
 			str("owner", "Owner of a planted file (default: whoever's home it is in).", false)},
 		Validate: func(p P, f *Facts) []string {
@@ -250,6 +252,12 @@ func init() {
 					out = append(out, `store registry needs a path under HKLM\ or HKU\.DEFAULT\`)
 				}
 			}
+			out = append(out, markerErrors(p.Str("content"))...)
+			if st == "sqlite" {
+				if _, err := sqliteHistory(p.Str("path"), renderMarkers(p.Str("content"))); err != nil {
+					out = append(out, err.Error())
+				}
+			}
 			if st != "syslog" && p.Str("path") == "" {
 				out = append(out, "store "+st+" needs a path")
 			}
@@ -264,7 +272,7 @@ func init() {
 		New: func(p P, f *Facts) check.Module {
 			return &evidence{forensic: forensic{n: max(p.Int("number"), 1), question: p.Str("question"), answers: p.List("answers"), hashes: hashList(p), f: f,
 				fix: evidenceFix(p.Str("store"))},
-				store: p.Str("store"), path: p.Str("path"), name: p.Str("name"), content: p.Str("content"), cover: p.Str("cover"), owner: p.Str("owner")}
+				store: p.Str("store"), path: p.Str("path"), name: p.Str("name"), content: renderMarkers(p.Str("content")), cover: p.Str("cover"), owner: p.Str("owner")}
 		},
 		Seal: func(p P) P { return sealAnswers(p.Str("question"), p.List("answers"), p, "content") },
 		Fixtures: []check.Fixture{
@@ -288,6 +296,10 @@ func init() {
 				"store": "registry", "path": `HKU\.DEFAULT\Software\Kestrel`, "name": "Relay", "content": "heron"}, Fix: answerFile(8, "heron")},
 			{Name: "cert", Params: P{"number": 9, "question": "Which organizational unit issued the certificate?", "answers": []any{"Night Ops"},
 				"store": "cert", "path": "~/Documents/vpn-ca.pem", "content": "CN=Gateway Root, O=Example Relay, OU=Night Ops"}, Fix: answerFile(9, "night ops")},
+			{Name: "sqlite", Params: P{"number": 10, "question": "Which paste site was visited?", "answers": []any{"pastebay.example"},
+				"store": "sqlite", "path": "~/Documents/old-profile/places.sqlite", "content": "https://pastebay.example/raw/k3 | notes | 2026-03-02T22:41:00Z\nhttps://example.org/ | home | 2026-03-01T08:00:00Z\n"}, Fix: answerFile(10, "pastebay.example")},
+			{Name: "encoded", Params: P{"number": 11, "question": "Where does the encoded command connect?", "answers": []any{"203.0.113.5"},
+				"store": "file", "path": "~/Documents/job.txt", "content": "run: {{b64:nc 203.0.113.5 4444}} at {{epoch:2026-03-02T03:14:00Z}}\n"}, Fix: answerFile(11, "203.0.113.5")},
 		},
 	})
 }
@@ -302,6 +314,8 @@ func evidenceFix(store string) string {
 		return "The answer was logged to the system log: `journalctl -t <tag>` (Linux) or /var/log/messages (FreeBSD)."
 	case "registry":
 		return "The answer is in a registry value: regedit or `reg query`."
+	case "sqlite":
+		return "The answer is in a browser history database: open it with `sqlite3 <file> 'select url, title from moz_places'` (Chrome/Edge: table urls), DB Browser for SQLite, or just `strings`."
 	case "cert":
 		return "The answer is in the certificate's subject: `openssl x509 -in <file> -noout -subject` (Windows: double-click the file, or `certutil -dump`)."
 	}

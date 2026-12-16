@@ -87,6 +87,7 @@ func (f *Fake) WriteFile(p string, data []byte, mode uint32) error {
 func (f *Fake) Remove(p string) error {
 	delete(f.files, f.key(p))
 	delete(f.policy, "flags\x00"+strings.ToLower(p)) // file flags go with the file
+	delete(f.policy, "fcap\x00"+strings.ToLower(p))  // and so do file capabilities
 	return nil
 }
 
@@ -551,7 +552,7 @@ func (f *Fake) PolicySet(domain, key, value string) error {
 		return nil
 	}
 	if value == "" && (strings.HasPrefix(domain, "dconf:") || domain == "wmi" || domain == "bits" || domain == "share" || domain == "acl" || domain == "task" || domain == "listen" ||
-		domain == "xattr" || domain == "fwrule" || domain == "dcsync") {
+		domain == "xattr" || domain == "fwrule" || domain == "dcsync" || domain == "adattr" || domain == "fcap") {
 		delete(f.policy, domain+"\x00"+strings.ToLower(key))
 		return nil
 	}

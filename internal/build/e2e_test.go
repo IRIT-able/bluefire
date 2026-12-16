@@ -50,7 +50,7 @@ func builtImage(t *testing.T, name string, seed int64) (*scenario.Resolved, *hos
 	if res.Facts.OS == "windows" {
 		h = host.NewFakeWindows(strings.Contains(res.Scenario.Target.OS, "server"))
 		if res.Facts.Domain != "" { // what the lab's promotion stage adds
-			for _, g := range []string{"Domain Admins", "Enterprise Admins", "DnsAdmins"} {
+			for _, g := range []string{"Domain Admins", "Enterprise Admins", "DnsAdmins", "Account Operators"} {
 				h.GroupAdd(g)
 			}
 			for _, g := range []string{"{31B2F340-016D-11D2-945F-00C04FB984F9}", "{6AC1786C-016F-11D2-945F-00C04fB984F9}"} {

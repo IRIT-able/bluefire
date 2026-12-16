@@ -111,7 +111,7 @@ Domain controller: an Active Directory account has a dangerous flag (no Kerberos
 
 - Kind: scored · OS: windows
 - `user` (string, required): Account.
-- `setting` (enum, required): Which flag to set. One of: `no_preauth`, `never_expires`, `not_required`, `reversible`, `delegation`.
+- `setting` (enum, required): Which flag to set. One of: `no_preauth`, `never_expires`, `not_required`, `reversible`, `delegation`, `protocol_transition`.
 
 ### `win.ad_adminsdholder`
 
@@ -119,6 +119,18 @@ Domain controller: an ordinary user has Full Control of the AdminSDHolder object
 
 - Kind: scored · OS: windows
 - `user` (string, required): Account given Full Control.
+
+### `win.ad_attribute`
+
+Domain controller: an attribute of an Active Directory object holds something dangerous: a password written into a user's description or info, constrained-delegation targets (msDS-AllowedToDelegateTo), or a domain-wide setting such as ms-DS-MachineAccountQuota (object `domain`); scored when the attribute meets the expectation.
+
+- Kind: scored · OS: windows
+- `object` (string, required): sAMAccountName of the user, group or computer (computer accounts end in $), or `domain` for the domain object.
+- `attribute` (string, required): LDAP attribute name, e.g. description, msDS-AllowedToDelegateTo, ms-DS-MachineAccountQuota.
+- `plant` (string, required): Value to plant (several values of a multi-valued attribute joined with ;).
+- `expect` (string): What a fixed value looks like (default: cleared). Use !~… for "no longer contains". Default: `~^$`.
+- `title` (string, required): Answer-key title.
+- `fix` (string, required): Answer-key fix text.
 
 ### `win.ad_dcsync`
 
@@ -312,6 +324,16 @@ doas is misconfigured: a `permit nopass` (no password) or `permit keepenv` rule 
 - `kind` (enum): Option the planted rule carries. One of: `nopass`, `keepenv`. Default: `nopass`.
 - `who` (string): User, or :group, the rule applies to. Default: `:wheel`.
 
+### `file.capability`
+
+A program carries a file capability (setcap) that hands its users a root privilege: cap_setuid on an interpreter, cap_dac_read_search on an archiver. Either the system's own binary or a copy in an odd place; scored when `getcap` shows nothing (a copy may also be deleted).
+
+- Kind: scored · OS: linux
+- `path` (string, required): The program (an existing binary, or where the copy goes when copy_from is set).
+- `cap` (string): Capability set, setcap syntax (cap_setuid+ep, cap_dac_read_search+ep, cap_dac_override+ep …). Default: `cap_setuid+ep`.
+- `copy_from` (string): Copy this binary to path first (the copy is what gets the capability).
+- `title` (string, required): Answer-key title.
+
 ### `file.permissions`
 
 A sensitive file or directory is too permissive (world-writable /etc/shadow or /etc/passwd, FreeBSD's /etc/master.passwd, open home or cron directories, readable GRUB config); scored when no extra permission bits remain.
@@ -400,10 +422,10 @@ Plants evidence somewhere a quick look misses (a compressed rotated log, an exte
 - `number` (int): Question number (assigned automatically in file order when omitted).
 - `question` (text, required): Question text; hint at where to look without naming the answer.
 - `answers` (list, required): Accepted answers (use ${vars} so they follow the seed).
-- `store` (enum, required): file: plain file (shell histories, notes); gzip: gzip-compressed file (rotated log); xattr: extended attribute user.<name> on path (Linux/FreeBSD); syslog: a message tagged <name> in the journal / system log (Linux/FreeBSD); registry: REG_SZ value <name> under key path (Windows, HKLM\ or HKU\.DEFAULT\); cert: PEM certificate at path whose subject is content ("CN=…, O=…, OU=…"). One of: `file`, `gzip`, `xattr`, `syslog`, `registry`, `cert`.
+- `store` (enum, required): file: plain file (shell histories, notes); gzip: gzip-compressed file (rotated log); xattr: extended attribute user.<name> on path (Linux/FreeBSD); syslog: a message tagged <name> in the journal / system log (Linux/FreeBSD); registry: REG_SZ value <name> under key path (Windows, HKLM\ or HKU\.DEFAULT\); cert: PEM certificate at path whose subject is content ("CN=…, O=…, OU=…"); sqlite: browser history database at path (a file named History is Chrome/Edge's, anything else Firefox's places.sqlite), one visit per content line: "url | title | 2026-03-02T22:41:00Z". One of: `file`, `gzip`, `xattr`, `syslog`, `registry`, `cert`, `sqlite`.
 - `path` (string): File (~user/… allowed), or registry key for store registry.
 - `name` (string): Attribute name (xattr), syslog tag (syslog) or value name (registry).
-- `content` (text, required): The evidence; it must contain the answer (use ${vars}).
+- `content` (text, required): The evidence; it must contain the answer (use ${vars}). It may encode parts with markers: {{b64:…}}, {{psenc:…}} (PowerShell -EncodedCommand), {{hex:…}}, {{rot13:…}}, {{url:…}} (percent-encoded), {{epoch:RFC3339}}, {{filetime:RFC3339}}, {{cpassword:…}} (Group Policy Preferences).
 - `cover` (text): xattr only: content of the file if it has to be created. Default: `Quarterly figures attached.
 `.
 - `owner` (string): Owner of a planted file (default: whoever's home it is in).
@@ -593,7 +615,7 @@ Generic: a line planted in any text file (a PAM stack, a udev rule, a systemd dr
 
 - Kind: scored · OS: linux, windows, freebsd
 - `path` (string, required): File the line is planted in (created with header if missing).
-- `line` (string, required): The line to plant.
+- `line` (string, required): The line to plant. It may encode parts with the forensics.evidence markers ({{b64:…}}, {{psenc:…}}, {{hex:…}} …); the needle is matched against the encoded line.
 - `needle` (string): Text that identifies the line (default: the whole line). Choose something only the planted line contains.
 - `scan` (list): Files (a * in the last path element is allowed on Linux/FreeBSD) in which the needle must not be active; default: path.
 - `header` (text): Content written before the line when the file has to be created (a shebang, [Service], …).
@@ -1069,10 +1091,23 @@ Generic: a registry value is insecure; scored when it meets the expectation. Use
 - `key` (string, required): Key, starting with HKLM\ … (or HKU\.DEFAULT\ …, the hive the logon screen and services running as SYSTEM use)
 - `value` (string, required): Value name.
 - `expect` (string, required): Expected data.
-- `plant` (string, required): Data to plant.
+- `plant` (string, required): Data to plant (REG_SZ data may use the forensics.evidence markers, e.g. {{psenc:…}}).
 - `type` (enum): Value type. One of: `REG_DWORD`, `REG_SZ`. Default: `REG_DWORD`.
 - `default` (string): Data Windows assumes when the value is absent (empty: absent fails).
 - `title` (string, required): Answer-key title.
+
+### `win.registry_keep`
+
+Generic "do not change" check for the registry: the README needs a value to stay as it is (Remote Desktop left on, a vendor's port); penalty if it is changed or deleted.
+
+- Kind: penalty · OS: windows
+- `key` (string, required): Key, starting with HKLM\ (or HKU\.DEFAULT\).
+- `value` (string, required): Value name.
+- `expect` (string, required): What the data must keep matching.
+- `data` (string, required): Data to set at build time if the value does not already satisfy the expectation.
+- `type` (enum): Value type. One of: `REG_DWORD`, `REG_SZ`. Default: `REG_DWORD`.
+- `title` (string, required): Answer-key title.
+- `prose` (string): Sentence for the README that states the requirement.
 
 ### `win.remote_assistance`
 

@@ -188,7 +188,48 @@ secedit.exe /configure /db "$t.sdb" /cfg "$t.inf" /areas USER_RIGHTS /quiet | Ou
 }
 
 var adFlags = map[string]string{"no_preauth": "DoesNotRequirePreAuth", "never_expires": "PasswordNeverExpires",
-	"not_required": "PasswordNotRequired", "reversible": "AllowReversiblePasswordEncryption", "delegation": "TrustedForDelegation"}
+	"not_required": "PasswordNotRequired", "reversible": "AllowReversiblePasswordEncryption", "delegation": "TrustedForDelegation",
+	"protocol_transition": "TrustedToAuthForDelegation"}
+
+// adObjPS sets $o to the AD object named by obj (a sAMAccountName, or
+// "domain" for the domain object) with attribute attr loaded.
+func adObjPS(obj, attr string) string {
+	sel := "Get-ADObject -Filter \"sAMAccountName -eq '" + strings.ReplaceAll(obj, "'", "''") + "'\""
+	if strings.EqualFold(obj, "domain") {
+		sel = "Get-ADObject (Get-ADDomain).DistinguishedName"
+	}
+	return "Import-Module ActiveDirectory; $o = " + sel + " -Properties " + psq(attr) + "; if (-not $o) { throw 'no such object: " + strings.ReplaceAll(obj, "'", "") + "' }; "
+}
+
+// adAttrGet returns the attribute's values joined with ";" ("" when cleared).
+func (w *Windows) adAttrGet(key string) (string, error) {
+	obj, attr, _ := strings.Cut(key, "|")
+	out, err := w.ps(adObjPS(obj, attr) + "[string]::Join(';', @($o." + psq(attr) + " | Where-Object { $_ -ne $null }))")
+	return strings.TrimSpace(out), err
+}
+
+// adAttrSet replaces the attribute's values (";"-separated); "" clears it.
+func (w *Windows) adAttrSet(key, value string) error {
+	obj, attr, _ := strings.Cut(key, "|")
+	if value == "" {
+		_, err := w.ps(adObjPS(obj, attr) + "Set-ADObject -Identity $o -Clear " + psq(attr))
+		return err
+	}
+	var vals []string
+	for _, v := range strings.Split(value, ";") {
+		if _, err := strconv.Atoi(v); err == nil {
+			vals = append(vals, v)
+		} else {
+			vals = append(vals, psq(v))
+		}
+	}
+	rhs := vals[0]
+	if len(vals) > 1 {
+		rhs = "@(" + strings.Join(vals, ",") + ")"
+	}
+	_, err := w.ps(adObjPS(obj, attr) + "Set-ADObject -Identity $o -Replace @{" + psq(attr) + "=" + rhs + "}")
+	return err
+}
 
 // adminSDHolderPS sets $d (the AdminSDHolder object's AD: path) and $n (DOMAIN\user) for user u.
 func adminSDHolderPS(u string) string {

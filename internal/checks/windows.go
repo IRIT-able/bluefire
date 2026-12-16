@@ -207,19 +207,19 @@ func init() {
 		Name: "win.registry", Category: "Service hardening", OS: windows,
 		Summary: "Generic: a registry value is insecure; scored when it meets the expectation. Use it for settings without a dedicated check.",
 		Params: []check.Param{str("key", `Key, starting with HKLM\ … (or HKU\.DEFAULT\ …, the hive the logon screen and services running as SYSTEM use)`, true), str("value", "Value name.", true),
-			str("expect", "Expected data.", true), str("plant", "Data to plant.", true),
+			str("expect", "Expected data.", true), str("plant", "Data to plant (REG_SZ data may use the forensics.evidence markers, e.g. {{psenc:…}}).", true),
 			{Name: "type", Kind: "enum", Enum: []string{"REG_DWORD", "REG_SZ"}, Default: "REG_DWORD", Help: "Value type."},
 			str("default", "Data Windows assumes when the value is absent (empty: absent fails).", false), str("title", "Answer-key title.", true)},
 		Validate: func(p P, f *Facts) []string {
 			if k := strings.ToUpper(p.Str("key")); !strings.HasPrefix(k, "HKLM\\") && !strings.HasPrefix(k, `HKU\.DEFAULT\`) {
 				return []string{`key must start with HKLM\ or HKU\.DEFAULT\ (other per-user hives depend on who is logged in)`}
 			}
-			return nil
+			return markerErrors(p.Str("plant"))
 		},
 		New: func(p P, f *Facts) check.Module {
 			return &polModule{title: p.Str("title"), fix: "Set " + p.Str("key") + `\` + p.Str("value") + " to " + expectText(p.Str("expect")) + ".",
 				dedupe: "reg:" + strings.ToLower(p.Str("key")+`\`+p.Str("value")), key: p.Str("key"), regName: p.Str("value"), regType: p.Str("type"),
-				expect: p.Str("expect"), plant: p.Str("plant"), def: p.Str("default")}
+				expect: p.Str("expect"), plant: renderMarkers(p.Str("plant")), def: p.Str("default")}
 		},
 		Fixtures: []check.Fixture{{Name: "autorun", Params: P{"key": `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "value": "NoDriveTypeAutoRun", "expect": "255", "plant": "0", "title": "AutoPlay disabled for all drives"},
 			Fix: func(h host.Host) error {

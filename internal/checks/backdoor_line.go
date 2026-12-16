@@ -87,7 +87,7 @@ func init() {
 		Name: "backdoor.line", Category: "Packages and malware", OS: allOS,
 		Summary: "Generic: a line planted in any text file (a PAM stack, a udev rule, a systemd drop-in or generator, an APT hook, a mail alias, a cron or pf file, the hosts file…) runs something or weakens something; scored when no scanned file has the line active any more. (Inert stand-in: any script it names is an empty placeholder.)",
 		Params: []check.Param{str("path", "File the line is planted in (created with header if missing).", true),
-			{Name: "line", Kind: "string", Required: true, Help: "The line to plant."},
+			{Name: "line", Kind: "string", Required: true, Help: "The line to plant. It may encode parts with the forensics.evidence markers ({{b64:…}}, {{psenc:…}}, {{hex:…}} …); the needle is matched against the encoded line."},
 			str("needle", "Text that identifies the line (default: the whole line). Choose something only the planted line contains.", false),
 			{Name: "scan", Kind: "list", Help: "Files (a * in the last path element is allowed on Linux/FreeBSD) in which the needle must not be active; default: path."},
 			{Name: "header", Kind: "text", Help: "Content written before the line when the file has to be created (a shebang, [Service], …)."},
@@ -99,24 +99,25 @@ func init() {
 			str("title", "Answer-key title.", true),
 			str("fix", "Answer-key fix text (optional).", false)},
 		Validate: func(p P, f *Facts) []string {
-			var out []string
-			if strings.Contains(p.Str("line"), "\n") {
+			out := markerErrors(p.Str("line") + p.Str("header"))
+			line := renderMarkers(p.Str("line"))
+			if strings.Contains(line, "\n") {
 				out = append(out, "line must be a single line (put other lines in header)")
 			}
 			n := p.Str("needle")
 			if n == "" {
-				n = p.Str("line")
+				n = line
 			}
-			if !strings.Contains(p.Str("line"), n) {
+			if !strings.Contains(line, n) {
 				out = append(out, "needle must occur in line")
 			}
-			if strings.Contains(p.Str("header"), n) {
+			if strings.Contains(renderMarkers(p.Str("header")), n) {
 				out = append(out, "header must not contain the needle")
 			}
 			return out
 		},
 		New: func(p P, f *Facts) check.Module {
-			path, line := expandHome(nil2(f), f, p.Str("path")), p.Str("line")
+			path, line := expandHome(nil2(f), f, p.Str("path")), renderMarkers(p.Str("line"))
 			needle := p.Str("needle")
 			if needle == "" {
 				needle = line
@@ -138,7 +139,7 @@ func init() {
 			if m.comment == "" {
 				m.comment = "#"
 			}
-			m.lineDoor = lineDoor{line: line, needle: needle, before: p.Str("before"), header: p.Str("header"), mode: octal(p.Str("mode"), 0o644),
+			m.lineDoor = lineDoor{line: line, needle: needle, before: p.Str("before"), header: renderMarkers(p.Str("header")), mode: octal(p.Str("mode"), 0o644),
 				path: func(host.Host) string { return path }, scan: func(h host.Host) []string { return m.files(h) },
 				desc: Desc{Title: p.Str("title"), Fix: fix, Changes: ch, Dedupe: "line:" + strings.ToLower(path) + ":" + needle}}
 			if p.Str("script") != "" {

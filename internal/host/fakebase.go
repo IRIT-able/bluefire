@@ -62,6 +62,13 @@ func NewFakeLinux(distro, version string) *Fake {
 		"/etc/anacrontab":                     "SHELL=/bin/sh\n1\t5\tcron.daily\trun-parts --report /etc/cron.daily\n",
 		"/usr/bin/ss":                         "\x7fELF-ss",
 		"/usr/bin/last":                       "\x7fELF-last",
+		"/usr/bin/perl":                       "\x7fELF-perl",
+		"/usr/bin/flock":                      "\x7fELF-flock",
+		"/usr/bin/python3.10":                 "\x7fELF-python3.10",
+		"/usr/bin/taskset":                    "\x7fELF-taskset",
+		"/etc/pam.d/sudo":                     "#%PAM-1.0\nsession    required   pam_limits.so\n@include common-auth\n@include common-account\n@include common-session-noninteractive\n",
+		"/etc/nsswitch.conf":                  "passwd:         files systemd\ngroup:          files systemd\nshadow:         files\nhosts:          files dns\n",
+		"/usr/bin/tar":                        "\x7fELF-tar",
 	}
 	for p, c := range files {
 		f.WriteFile(p, []byte(c), 0o644)
@@ -116,6 +123,25 @@ func NewFakeLinux(distro, version string) *Fake {
 	}
 	f.Cmds["apt-mark"] = func(*Fake, []string) (string, int) { return "", 0 }
 	f.Cmds["logger"] = func(*Fake, []string) (string, int) { return "", 0 }
+	f.Cmds["setcap"] = func(f *Fake, a []string) (string, int) {
+		if len(a) != 2 || !Exists(f, a[1]) {
+			return "usage or missing file", 1
+		}
+		if a[0] == "-r" {
+			a[0] = ""
+		}
+		f.PolicySet("fcap", a[1], a[0])
+		return "", 0
+	}
+	f.Cmds["getcap"] = func(f *Fake, a []string) (string, int) {
+		if len(a) != 1 || !Exists(f, a[0]) {
+			return "", 1
+		}
+		if v, err := f.PolicyGet("fcap", a[0]); err == nil {
+			return a[0] + " " + strings.Replace(v, "+", "=", 1) + "\n", 0
+		}
+		return "", 0
+	}
 	f.pkgs["lightdm"] = "1.0"
 	f.policy["sysctl\x00net.ipv4.tcp_syncookies"] = "1"
 	f.policy["sysctl\x00net.ipv4.ip_forward"] = "0"

@@ -54,6 +54,8 @@ func NewFakeFreeBSD() *Fake {
 		"/etc/pam.d/su":               "auth\t\tsufficient\tpam_rootok.so\t\tno_warn\nauth\t\tsufficient\tpam_self.so\t\tno_warn\nauth\t\trequisite\tpam_group.so\t\tno_warn group=wheel root_only fail_safe ruser\nauth\t\tinclude\t\tsystem\naccount\t\tinclude\t\tsystem\nsession\t\trequired\tpam_permit.so\n",
 		"/etc/mail/aliases":           "# Basic system aliases\nMAILER-DAEMON: postmaster\npostmaster: root\n",
 		"/etc/ttys":                   "console\tnone\t\t\t\tunknown\toff secure\nttyv0\t\"/usr/libexec/getty Pc\"\t\txterm\ton  secure\n",
+		"/etc/devfs.conf":             "# Commonly used by many ports\n#link\tcd0\tcdrom\n# Allow a user in the wheel group to query the smb0 device\n#perm\tsmb0\t0660\n",
+		"/etc/pam.d/passwd":           "#\n# passwd(1) does not use the auth, account or session services.\n\n# password\n#password\trequisite\tpam_passwdqc.so\t\tenforce=users\npassword\trequired\tpam_unix.so\t\tno_warn try_first_pass nullok\n",
 		"/etc/inetd.conf":             "#ftp\tstream\ttcp\tnowait\troot\t/usr/libexec/ftpd\tftpd -l\n#tftp\tdgram\tudp\twait\troot\t/usr/libexec/tftpd\ttftpd -l -s /tftpboot\n",
 	}
 	for p, c := range files {

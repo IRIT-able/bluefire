@@ -434,11 +434,12 @@ func needDomain(p P, f *Facts) []string {
 }
 
 var adAccountText = map[string][2]string{
-	"no_preauth":    {"requires Kerberos pre-authentication (not AS-REP roastable)", "Active Directory Users and Computers → the user → Account → untick \"Do not require Kerberos preauthentication\" (`Set-ADAccountControl <user> -DoesNotRequirePreAuth $false`)."},
-	"never_expires": {"has a password that expires", "Active Directory Users and Computers → the user → Account → untick \"Password never expires\" (`Set-ADUser <user> -PasswordNeverExpires $false`)."},
-	"not_required":  {"must have a password", "`Set-ADUser <user> -PasswordNotRequired $false` (the flag lets the account have an empty password)."},
-	"reversible":    {"password is not stored with reversible encryption", "Active Directory Users and Computers → the user → Account → untick \"Store password using reversible encryption\", then set a new password."},
-	"delegation":    {"is not trusted for unconstrained delegation", "Active Directory Users and Computers → the user → Delegation → \"Do not trust this user for delegation\" (`Set-ADAccountControl <user> -TrustedForDelegation $false`). Unconstrained delegation lets the account impersonate anyone who connects to it, including domain admins."},
+	"no_preauth":          {"requires Kerberos pre-authentication (not AS-REP roastable)", "Active Directory Users and Computers → the user → Account → untick \"Do not require Kerberos preauthentication\" (`Set-ADAccountControl <user> -DoesNotRequirePreAuth $false`)."},
+	"never_expires":       {"has a password that expires", "Active Directory Users and Computers → the user → Account → untick \"Password never expires\" (`Set-ADUser <user> -PasswordNeverExpires $false`)."},
+	"not_required":        {"must have a password", "`Set-ADUser <user> -PasswordNotRequired $false` (the flag lets the account have an empty password)."},
+	"reversible":          {"password is not stored with reversible encryption", "Active Directory Users and Computers → the user → Account → untick \"Store password using reversible encryption\", then set a new password."},
+	"protocol_transition": {"may no longer use any authentication protocol for constrained delegation", "Active Directory Users and Computers → the user → Delegation → \"Use Kerberos only\" or \"Do not trust this user for delegation\" (`Set-ADAccountControl <user> -TrustedToAuthForDelegation $false`; also clear msDS-AllowedToDelegateTo). With protocol transition the account can get a ticket as any user, administrators included, to the services it may delegate to."},
+	"delegation":          {"is not trusted for unconstrained delegation", "Active Directory Users and Computers → the user → Delegation → \"Do not trust this user for delegation\" (`Set-ADAccountControl <user> -TrustedForDelegation $false`). Unconstrained delegation lets the account impersonate anyone who connects to it, including domain admins."},
 }
 
 func init() {
@@ -480,7 +481,7 @@ func init() {
 		Name: "win.ad_account", Category: "Accounts", OS: windows,
 		Summary: "Domain controller: an Active Directory account has a dangerous flag (no Kerberos pre-authentication = AS-REP roastable, password never expires, password not required, reversible encryption, trusted for unconstrained delegation); scored when the flag is cleared.",
 		Params: []check.Param{str("user", "Account.", true),
-			{Name: "setting", Kind: "enum", Enum: []string{"no_preauth", "never_expires", "not_required", "reversible", "delegation"}, Required: true, Help: "Which flag to set."}},
+			{Name: "setting", Kind: "enum", Enum: []string{"no_preauth", "never_expires", "not_required", "reversible", "delegation", "protocol_transition"}, Required: true, Help: "Which flag to set."}},
 		Validate: needDomain,
 		New: func(p P, f *Facts) check.Module {
 			u, s := p.Str("user"), p.Str("setting")
