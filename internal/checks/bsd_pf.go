@@ -12,6 +12,10 @@ import (
 
 const pfConf = "/etc/pf.conf"
 
+// pfBaseline starts /etc/pf.conf when the machine has none (FreeBSD ships
+// without one): block inbound, allow outbound.
+const pfBaseline = "# /etc/pf.conf\nset skip on lo0\nblock in all\npass out all keep state\n"
+
 // pfPortNames are the /etc/services names pf.conf rules commonly use.
 var pfPortNames = map[string]string{"ftp": "21", "ssh": "22", "telnet": "23", "smtp": "25", "domain": "53", "tftp": "69",
 	"http": "80", "www": "80", "pop3": "110", "sunrpc": "111", "imap": "143", "snmp": "161", "https": "443",
@@ -188,7 +192,10 @@ func init() {
 					}
 				}
 				return writeKeep(h, pfConf, strings.Join(keep, "\n"), 0o644)
-			}}},
+			}},
+			{Name: "no-ruleset", Params: P{"port": 23}, FakeOnly: true,
+				Setup: func(h host.Host) error { return h.Remove(pfConf) },
+				Fix:   func(h host.Host) error { return pfDropPort(h, "23") }}},
 	})
 	check.Register(&check.Type{
 		Name: "bsd.pf_required_rule", Category: "Kernel and network", OS: freebsd, Penalty: true,
@@ -202,8 +209,25 @@ func init() {
 			},
 			Restore: func(h host.Host) error {
 				return writeKeep(h, pfConf, strings.Replace(host.ReadString(h, pfConf), `tcp_services = "{ }"`, `tcp_services = "{ ssh }"`, 1), 0o644)
-			}}},
+			}},
+			{Name: "no-ruleset", Params: P{"port": 22}, FakeOnly: true,
+				Setup: func(h host.Host) error { return h.Remove(pfConf) },
+				Break: func(h host.Host) error { return pfDropPort(h, "22") },
+				Restore: func(h host.Host) error {
+					return writeKeep(h, pfConf, host.ReadString(h, pfConf)+"pass in quick proto tcp to port 22 keep state\n", 0o644)
+				}}},
 	})
+}
+
+// pfDropPort removes the pf.conf lines that mention port (fixtures).
+func pfDropPort(h host.Host, port string) error {
+	var keep []string
+	for _, l := range strings.Split(host.ReadString(h, pfConf), "\n") {
+		if !strings.Contains(l, "port "+port+" ") {
+			keep = append(keep, l)
+		}
+	}
+	return writeKeep(h, pfConf, strings.Join(keep, "\n"), 0o644)
 }
 
 type pfEnabled struct{}
@@ -264,8 +288,11 @@ func (m *pfRule) Describe() Desc {
 		Changes: []string{"append `" + m.line() + "` to /etc/pf.conf"}, Dedupe: "pf:rule:" + m.port}
 }
 func (m *pfRule) Inject(c *Ctx) error {
+	// A stock FreeBSD install has no pf.conf: the first rule planted starts
+	// one from a default-deny baseline (revert removes the file again).
+	header := ""
 	if !host.Exists(c.Host, pfConf) {
-		return ev2("%s does not exist; the base image must ship a pf ruleset", pfConf)
+		header = pfBaseline
 	}
 	passed := pfPassLine(pfEffective(c.Host), m.port) != ""
 	if !m.required && passed {
@@ -278,7 +305,7 @@ func (m *pfRule) Inject(c *Ctx) error {
 		if err := plantFile(c, "a", m.anchorFile(), []byte("# vendor maintenance access\n"+m.line()+"\n"), 0o644, ""); err != nil {
 			return err
 		}
-		if err := appendLine(c, "f", pfConf, `anchor "`+m.anchor+`"`, "", "", 0o644); err != nil {
+		if err := appendLine(c, "f", pfConf, `anchor "`+m.anchor+`"`, "", header, 0o644); err != nil {
 			return err
 		}
 		if err := appendLine(c, "g", pfConf, `load anchor "`+m.anchor+`" from "`+m.anchorFile()+`"`, "", "", 0o644); err != nil {
@@ -287,7 +314,7 @@ func (m *pfRule) Inject(c *Ctx) error {
 		reloadPF(c)
 		return nil
 	}
-	if err := appendLine(c, "f", pfConf, m.line(), "", "", 0o644); err != nil {
+	if err := appendLine(c, "f", pfConf, m.line(), "", header, 0o644); err != nil {
 		return err
 	}
 	reloadPF(c)
@@ -316,6 +343,12 @@ func (m *pfRule) Revert(c *Ctx) error {
 	}
 	if err := removeLine(c, "f", pfConf); err != nil {
 		return err
+	}
+	// pf.conf did not exist before: drop it once only the baseline is left
+	if c.Stash["f"] == absent && host.Exists(c.Host, pfConf) && strings.TrimSpace(host.ReadString(c.Host, pfConf)) == strings.TrimSpace(pfBaseline) {
+		if err := c.Host.Remove(pfConf); err != nil {
+			return err
+		}
 	}
 	if c.Stash["a.path"] != "" && host.Exists(c.Host, c.Stash["a.path"]) {
 		if err := unplantFile(c, "a"); err != nil {
