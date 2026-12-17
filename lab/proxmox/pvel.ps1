@@ -509,10 +509,14 @@ function Start-PveLinuxRound([string]$Name) {
   $end = (Get-Date).AddMinutes(20)
   do { Start-Sleep 15; $r = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { $null } } until ($r.ready -or (Get-Date) -gt $end)
   if (-not $r.ready) { throw "$Name : the engine was not ready after 20 min" }
-  if ($r.gated -and -not $r.started) { Invoke-PveGuestSh $id "$(Get-PveHttpCmd $id http://127.0.0.1:8640/start 'team=') >/dev/null" 60 | Out-Null }
   $t0 = Get-Date
-  # The engine's clock (time_limit, set from roundMinutes at build) bounds every step from here on.
-  $dl = Get-PveRoundDeadline $(try { Get-PveLinuxReport $id } catch { $null }); $soft = $null -ne $dl
+  # Do not press Start here. The scored clock (time_limit) runs from Start, and the read-only audit
+  # can be longer than the round. Invoke-PveLinuxRun presses Start when the apply begins. An image
+  # with no Start button is already on the clock, so that deadline still bounds paste 1.
+  $dl = $null; $soft = $false
+  if (-not ($r.gated -and -not $r.started)) {
+    $dl = Get-PveRoundDeadline $(try { Get-PveLinuxReport $id } catch { $null }); $soft = $null -ne $dl
+  }
   $dir = Join-Path $Rounds ("$Name-{0:yyyyMMdd-HHmmss}" -f $t0); New-Item -ItemType Directory -Force $dir | Out-Null
   $html = Invoke-PveGuestSh $id "cat /home/$TplUser/Desktop/README.html" 60
   Set-Content "$dir/readme.html" $html
@@ -566,7 +570,15 @@ function Start-PveLinuxRound([string]$Name) {
 function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes = 4, [string]$Note = '') {
   # Paste 2 as the student: write config.conf, then apply every module unattended (APPLY on stdin, CP_ASSUME_YES=1;
   # ENABLE_LOCKOUT/FORENSICS_DONE forced to yes, since no one is at a terminal). Then settle and collect.
-  $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json; $dl = $rj.deadline
+  $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
+  # Paste 1 left a gated image unstarted so the audit would not freeze the score. Start now.
+  $round = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { $null }
+  if ($round.gated -and -not $round.started) {
+    Invoke-PveGuestSh $id "$(Get-PveHttpCmd $id http://127.0.0.1:8640/start 'team=') >/dev/null" 60 | Out-Null
+  }
+  $dl = Get-PveRoundDeadline $(try { Get-PveLinuxReport $id } catch { $null })
+  if (-not $dl -and $rj.deadline) { $dl = [datetime]$rj.deadline }
+  if ($dl) { $rj.deadline = ([datetime]$dl).ToString('o'); $rj.timeUp = [bool](Test-PveTimeUp $dl); $rj | ConvertTo-Json | Set-Content "$dir/round.json" }
   $cfg = (Get-Content $Config -Raw).TrimEnd() + "`n# unattended practice round`nENABLE_LOCKOUT=`"yes`"`nFORENSICS_DONE=`"yes`"`n"
   Set-Content "$dir/config.conf" $cfg -NoNewline
   if (Test-PveTimeUp $dl) { Write-Warning "$Name : the round's time is up; recording the score without running run-all.sh"; Complete-PveLinuxRun $Name 0 $SettleMinutes $Note; return }
