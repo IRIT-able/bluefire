@@ -583,7 +583,7 @@ function Save-PveAnswerKey([string]$Name) {
 Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8640/review -Body @{ confirm = 'end' } | Out-Null
 (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8640/review/key).Content
 '@
-  $html = Invoke-PveGuest $id $script 180
+  $html = Invoke-PveGuest $id $script 600   # ending the round runs one last full scoring pass: minutes on a domain controller
   if ($html -notmatch '(?i)<html') { throw "no answer key from /review/key for $Name. The round may still be open, or this image was built with --no-review." }
   $out = Join-Path $dir "$Name.key.html"
   Set-Content -Encoding utf8 $out $html

@@ -635,7 +635,7 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
 function Save-PveLinuxAnswerKey([string]$Name) {
   # Ends the round on the image (the score freezes), then saves /review/key. Nothing here runs at build time.
   $v = Get-PveVm $Name; $id = $v.vmid
-  Invoke-PveGuestSh $id (Get-PveHttpCmd $id 'http://127.0.0.1:8640/review' 'confirm=end') 180 | Out-Null
+  Invoke-PveGuestSh $id (Get-PveHttpCmd $id 'http://127.0.0.1:8640/review' 'confirm=end') 600 | Out-Null   # one last full scoring pass
   $html = Invoke-PveGuestSh $id (Get-PveHttpCmd $id 'http://127.0.0.1:8640/review/key' '') 180
   if ($html -notmatch '(?i)<html') { throw "no answer key from /review/key for $Name. The round may still be open, or this image was built with --no-review." }
   $dir = Join-Path $RepoDir 'coach-keys'

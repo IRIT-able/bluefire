@@ -4,6 +4,8 @@ This file logs what changed in bluefire: the scoring engine, the check kinds, th
 
 ## Pending (not on main yet)
 
+- (pending) Branch `fix/answer-review-followups`: fetching the answer key after a round waits up to 600 s instead of 180 s, because ending the round runs one last full scoring pass (minutes on a domain controller, the same as `/debug`). The hand-off drops the "stop writing answer keys" item, done in PR #19, and notes that `blind-2` in the private repo now has `main` merged in.
+
 - Linux practice rounds press Start when the apply begins, not before the read-only audit. The scored clock was running through a long audit and a stuck login, so a round froze at 0 before the toolkit's fixes could count.
 
 - A BITS persistence plant sets its notify command through one `cmd /c` line. bitsadmin re-reads that raw line, and a split PowerShell argument list is "Invalid number of arguments", which was failing the whole build. A prohibited program with no installer in `msi_cache` is planted as an inert Add/Remove entry (`bf-stub-`) instead of failing the build. The player still removes it by display name.
