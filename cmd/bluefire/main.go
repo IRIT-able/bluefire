@@ -573,6 +573,15 @@ func cmdSelftest(args []string) int {
 	if c, ok := h.(interface{ SetPkgCache(string) }); ok && *cache != "" {
 		c.SetPkgCache(*cache)
 	}
+	// Same PowerShell setup as a build (one long-lived process on Windows; BF_PS_WORKER=0 for one per script),
+	// so selftest proves the checks the way a build runs them.
+	if w, ok := h.(interface {
+		StartWorker()
+		StopWorker()
+	}); ok {
+		w.StartWorker()
+		defer w.StopWorker()
+	}
 	// The fixtures assume the default facts' accounts exist.
 	f := check.DefaultFacts(runtime.GOOS)
 	for _, u := range append([]string{f.You, f.Admins[0].Name}, f.Users...) {

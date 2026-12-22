@@ -167,7 +167,7 @@ if ($ext -notlike '*F3CCC681-B74C-4060-9F26-CD84525DCA2A*') {
 
 // rightGet returns the accounts that hold a user right, as names.
 func (w *Windows) rightGet(key string) (string, error) {
-	return w.ps(`$t = Join-Path $env:TEMP ('bf-ur-' + $PID + '.inf'); secedit.exe /export /cfg $t /areas USER_RIGHTS /quiet | Out-Null
+	return w.ps(`$t = Join-Path $env:TEMP ('bf-ur-' + [guid]::NewGuid().ToString('n') + '.inf'); secedit.exe /export /cfg $t /areas USER_RIGHTS /quiet | Out-Null
 $l = Get-Content $t | Where-Object { $_ -match ('^' + [regex]::Escape(` + psq(key) + `) + '\s*=') } | Select-Object -First 1; Remove-Item $t
 if ($l) { (($l -split '=', 2)[1] -split ',' | Where-Object { $_.Trim() } | ForEach-Object { $x = $_.Trim(); if ($x -like '[*]S-*') { try { ([Security.Principal.SecurityIdentifier]$x.Substring(1)).Translate([Security.Principal.NTAccount]).Value } catch { $x } } else { $x } }) -join ',' }`)
 }
@@ -181,7 +181,7 @@ func (w *Windows) rightSet(key, value string) error {
 	inf := "[Unicode]\r\nUnicode=yes\r\n[Privilege Rights]\r\n" + strings.Map(alnum, key) + " = __SIDS__\r\n[Version]\r\nsignature=\"$CHICAGO$\"\r\nRevision=1\r\n"
 	_, err := w.ps(`$v=` + psq(value) + `
 $v = @($v -split ',' | Where-Object { $_.Trim() } | ForEach-Object { '*' + ([Security.Principal.NTAccount]$_.Trim()).Translate([Security.Principal.SecurityIdentifier]).Value }) -join ','
-$t = Join-Path $env:TEMP ('bf-ur-' + $PID)
+$t = Join-Path $env:TEMP ('bf-ur-' + [guid]::NewGuid().ToString('n'))   # not $PID: one PowerShell runs a whole build's scripts (StartWorker), so a leftover .sdb would be merged in
 (` + psq(inf) + `).Replace('__SIDS__', $v) | Set-Content "$t.inf" -Encoding Unicode -NoNewline
 secedit.exe /configure /db "$t.sdb" /cfg "$t.inf" /areas USER_RIGHTS /quiet | Out-Null; Remove-Item "$t.inf", "$t.sdb" -ErrorAction SilentlyContinue`)
 	return err

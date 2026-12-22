@@ -73,6 +73,15 @@ func Apply(res *scenario.Resolved, h host.Host, o Options) (_ *Result, err error
 	if len(o.EngineBin) == 0 {
 		return nil, fmt.Errorf("no engine binary given")
 	}
+	// One long-lived PowerShell for the whole build on Windows (host.Windows.StartWorker): a build runs a
+	// few hundred scripts, and each start of its own powershell.exe costs 1-5 s on a practice VM.
+	if w, ok := h.(interface {
+		StartWorker()
+		StopWorker()
+	}); ok {
+		w.StartWorker()
+		defer w.StopWorker()
+	}
 	// Answer-free progress for a lab monitor (engine.Status): stage and counts, never a check ID.
 	status := host.Join(h, o.Paths.Data, engine.StatusName)
 	progress := func(stage string, done int) {

@@ -44,6 +44,11 @@ type Windows struct {
 	// nil outside the engine (builds and selftest change the system and must always read it live).
 	pmu  sync.Mutex
 	pass map[string]psResult
+
+	// Build-time PowerShell worker (windows_psworker.go); off unless StartWorker.
+	wmu       sync.Mutex
+	useWorker bool
+	worker    *psWorker
 }
 
 type psResult struct {
@@ -255,6 +260,9 @@ func (w *Windows) ps(script string) (string, error) {
 }
 
 func (w *Windows) runPS(script string) (string, error) {
+	if out, handled, err := w.viaWorker(script); handled {
+		return out, err
+	}
 	out, code, err := w.Run("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
 		"$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; "+script)
 	if err != nil {
