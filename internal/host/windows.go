@@ -67,6 +67,17 @@ func (w *Windows) BeginPass() {
 	w.mu.Unlock()
 }
 
+// EndPass turns the cache off again, for a caller that goes back to changing the system afterwards
+// (the build's sanity pass, before a revert): from here every query reads the system live.
+func (w *Windows) EndPass() {
+	w.pmu.Lock()
+	w.pass = nil
+	w.pmu.Unlock()
+	w.mu.Lock()
+	w.secCache, w.audCache = nil, nil
+	w.mu.Unlock()
+}
+
 func (w *Windows) inPass() bool {
 	w.pmu.Lock()
 	defer w.pmu.Unlock()

@@ -125,8 +125,13 @@ func Apply(res *scenario.Resolved, h host.Host, o Options) (_ *Result, err error
 
 	// Sanity pass: straight after injection every scored check must fail and
 	// every penalty check must pass, otherwise the image would start with free
-	// points or a standing penalty.
+	// points or a standing penalty. The checks only read, so it runs as one
+	// scoring pass, the way the engine scores: each distinct system query runs
+	// once (on Windows a PowerShell start each, 1-5 s, about forty per pass).
 	var bad []string
+	if p, ok := h.(interface{ BeginPass() }); ok {
+		p.BeginPass()
+	}
 	for _, c := range res.Checks {
 		m, t := scenario.Module(&c, &res.Facts)
 		// Check with sealed params, exactly as the engine will.
@@ -143,6 +148,9 @@ func Apply(res *scenario.Resolved, h host.Host, o Options) (_ *Result, err error
 		if st != want {
 			bad = append(bad, fmt.Sprintf("  %s (%s): expected %v right after build, got %v: %s", c.ID, c.Type, want, st, evd))
 		}
+	}
+	if p, ok := h.(interface{ EndPass() }); ok {
+		p.EndPass() // undo() and what follows change the system again: read it live
 	}
 	if len(bad) > 0 {
 		undo()

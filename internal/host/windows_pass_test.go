@@ -25,6 +25,12 @@ func TestPassCachesQueries(t *testing.T) {
 	if e, _ := w.ps(q); e == c {
 		t.Fatal("a new pass must query again")
 	}
+	w.EndPass()
+	if f, _ := w.ps(q); f == c {
+		t.Fatal("after EndPass every query must run again")
+	} else if g, _ := w.ps(q); f == g {
+		t.Fatal("after EndPass nothing may be cached")
+	}
 
 	// The queries most checks share (read-only): the second call in a pass is free.
 	for _, f := range []struct {
