@@ -85,7 +85,8 @@ if ((Get-Content "${scen}:\scenario.yaml" -Raw) -notmatch '(?i)wuauserv|usosvc|w
 New-Item -ItemType Directory -Force C:\bf | Out-Null
 Copy-Item "$tools\bluefire.exe", "$tools\bluefire-engine.exe" C:\bf\
 # Scenarios use packages: {msi_cache: ./installers} (relative to C:\bf\scenario.yaml); C:\bf is deleted after the build.
-if (Test-Path "$tools\installers") { Copy-Item "$tools\installers" C:\bf\ -Recurse }
+# Only scenarios that name msi_cache read them: the others skip copying 700+ MB from the CD (a minute or more).
+if ((Test-Path "$tools\installers") -and (Get-Content "${scen}:\scenario.yaml" -Raw) -match 'msi_cache') { Copy-Item "$tools\installers" C:\bf\ -Recurse }
 Copy-Item "${scen}:\scenario.yaml" C:\bf\
 New-Item -ItemType File -Force C:\bluefire-practice-vm | Out-Null
 Set-Content C:\bf\pass.txt $meta.pass

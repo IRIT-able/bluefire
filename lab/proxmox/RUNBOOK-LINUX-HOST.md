@@ -127,7 +127,7 @@ Install times: Debian 12 about 30 min; Mint 40-60 min; FreeBSD about 30 min plus
 
 ```powershell
 New-PveLinuxPracticeVm <scenario> -Seed <n> -Name bfl-<scenario>-<tag>    # one
-New-PveLinuxPracticeVms debian12-x-hard, mint21-y-hard                    # several (max 3 running)
+New-PveLinuxPracticeVms debian12-x-hard, mint21-y-hard                    # several: as many at once as the pool has room for, the rest queue
 Watch-PveLinuxVm <name>                     # tail of the guest's build log
 Resume-PveLinuxPracticeVms <names>          # pick a build back up after the controller shell died
 & ./lab/proxmox/watch.ps1                   # live dashboard (shared with the Windows side)

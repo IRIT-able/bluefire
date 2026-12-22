@@ -65,7 +65,8 @@ which give away answers), `lab/proxmox/vms/` (per-VM state with coach passphrase
 ## 2. Capacity: 3 at a time, the 2/1 cycle
 
 - The pool hookscript allows **3 running VMs** (`runningLimit`) and caps cores/RAM (`coreLimit`, `ramLimitGB`).
-  A 4th start is refused by the cluster, not by `pve.ps1`. Build or play at most 3 at once.
+  A 4th start is refused by the cluster. `New-PvePracticeVms` starts only as many builds as the pool has room for
+  (`runningLimit`, default 3, less the VMs already running) and starts the rest as those finish. Play at most 3 at once.
 - Alternate the mix so both OSes get coverage. One batch is 2 Server 2022 and 1 Windows 11, the next is
   2 Windows 11 and 1 Server. When one OS runs out, fill with the other.
 - A built VM that is shut down does not count as running. Stopped VMs still count against the declared-disk
@@ -120,8 +121,8 @@ Build and start rounds from `~/bluefire` with the blind tree swapped in, in one 
 . ./lab/proxmox/pve.ps1; $RepoDir = '/home/<you>/bf-blind'; $BfExe = '/home/<you>/bf-blind/dist/linux/bluefire'; New-PvePracticeVm <scenario>
 . ./lab/proxmox/pve.ps1; $RepoDir = '/home/<you>/bf-blind'; $BfExe = '/home/<you>/bf-blind/dist/linux/bluefire'; Start-PveRound <name>
 ```
-Use `New-PvePracticeVm` (singular): `New-PvePracticeVms` starts jobs that re-load `pve.ps1`, which loses
-the override (see section 8). Rules:
+`New-PvePracticeVms` works too: its jobs re-load `pve.ps1` and then take the caller's `$RepoDir` and `$BfExe` back
+(older versions lost the override; section 8). Rules:
 - Before the first pass, do not open the scenario yaml, testdata goldens, coach keys, the branch diff or
   build logs that print checks.
 - The first pass uses the pushed hardening scripts, with no overlay and no hand fixes.
@@ -199,11 +200,11 @@ Every fix in this table is on `main` (as of 2026-12-16, `48c3cc0`).
 | A second run on the same VM: the student task cannot be created ("cannot find the file") | The hardening run sets Lsa `DisableDomainCreds=1`, so the task cannot store the student's password | `Start-PveStudentJob` sets it to 0 while it creates the task, then restores it. |
 | BITS job plant fails: `0x800704DD` | BITS refuses jobs for an account without an interactive logon, and the build runs as a batch task | The engine creates and removes BITS jobs as SYSTEM through a one-shot scheduled task (`asSystem`). |
 | BITS plant fails: "Invalid number of arguments" | A job name with spaces; PowerShell 5.1 passes embedded quotes to `bitsadmin` unescaped | The notify command's inner quotes are escaped as `\"`. |
-| Blind builds through `New-PvePracticeVms` fail validation | The parallel jobs re-load `pve.ps1`, which resets `$RepoDir` and `$BfExe`, so the main tree's scenarios and binary were used | Use `New-PvePracticeVm` (singular) in one process, with both overrides set after loading `pve.ps1` (section 4). |
+| Blind builds through `New-PvePracticeVms` fail validation (older versions) | The parallel jobs re-loaded `pve.ps1`, which reset `$RepoDir` and `$BfExe`, so the main tree's scenarios and binary were used | Fixed: each job takes the caller's `$RepoDir` and `$BfExe` back. On an older checkout use `New-PvePracticeVm` (singular) in one process. |
 | A reverted VM hangs on its first boot (0% CPU, memory full, agent silent) | Unknown, occasional | `Start-PveRound` reverts and boots once more. |
 | Overlay or temp-file write fails: "being used by another process" | A timed-out agent file-open keeps that guest file locked | Use a new temp file name for every write (`tools/overlay.ps1` does). |
 | Overlay seems to have no effect | The round's own script download finished after the overlay and replaced the files | Overlay only after `Start-PveRound` has fully returned. Check the hash it prints; re-run `rereport.ps1` and look for the new evidence. |
-| Score keeps rising after the run "finished" | Background windows (app updates, a 20-min LibreOffice MSI) still working | `Complete-PveRun` waits for every window the run started (except the Defender scan), then for the score to stand still for 6 min. |
+| Score keeps rising after the run "finished" | Background windows (app updates, a 20-min LibreOffice MSI) still working | `Complete-PveRun` waits for every window the run started (except the Defender scan), then for the score to stand still for 3 min and at least two forced scoring passes (`-SettleMinutes` for longer). |
 | Wireshark/Npcap or Nmap installer hangs a build | Npcap's installer waits for a click | Nmap is planted as a portable zip. If a build sits on a `Wireshark-*.exe` / Npcap step for more than 20 min, stop it and report it to the scenario author. |
 | Two silent uninstallers started together: the second program stays installed | NSIS uninstallers collide | The toolkit runs silent uninstallers one at a time (cp-linux-hardening `Uninstall-App`). |
 

@@ -15,10 +15,11 @@ $CpDirL   = 'cp-linux-hardening-main'
 # copied into the VM through the guest agent instead, and its commit is what results.ndjson records.
 $CpRepo = if ($env:BFL_CPREPO) { $env:BFL_CPREPO } else { Join-Path $HOME 'cp-linux-hardening' }
 # Hand-made scenarios hold their answers, so they live outside the public scenarios/ folder (git-excluded).
-$ScenarioDirsL = @((Join-Path $RepoDir 'scenarios'), (Join-Path $RepoDir 'lab/scenarios-hand'))
+# Read from $RepoDir at each call, so a blind tree swapped in after loading (and passed into build jobs) is used.
 function Get-PveScenarioFile([string]$Scenario) {
-  foreach ($d in $ScenarioDirsL) { $f = Join-Path $d "$Scenario.yaml"; if (Test-Path $f) { return $f } }
-  throw "no scenario $Scenario in $($ScenarioDirsL -join ', ')"
+  $dirs = @((Join-Path $RepoDir 'scenarios'), (Join-Path $RepoDir 'lab/scenarios-hand'))
+  foreach ($d in $dirs) { $f = Join-Path $d "$Scenario.yaml"; if (Test-Path $f) { return $f } }
+  throw "no scenario $Scenario in $($dirs -join ', ')"
 }
 function Get-PveCpBranch([switch]$Bsd) {
   # FreeBSD rounds use cpBranchBsd (the FreeBSD scripts are on their own branch) when it is set.
@@ -37,6 +38,16 @@ function Get-PveHttpCmd([int]$Id, [string]$Url, [string]$Post) {
     return "fetch -qo - '$Url'"
   }
   if ($Post) { "wget -qO- --post-data '$Post' '$Url'" } else { "wget -qO- '$Url'" }
+}
+function Get-PveHttpCodeCmd([int]$Id, [string]$Url, [string]$Post) {
+  # Shell command POSTing to an engine URL and printing only the final HTTP status (redirects followed; 0 = no answer).
+  if (Test-PveIdBsd $Id) {
+    return "/usr/local/bin/python3 -c 'import sys,urllib.request as u,urllib.error as E
+try: u.urlopen(sys.argv[1], sys.argv[2].encode()); print(200)
+except E.HTTPError as e: print(e.code)
+except Exception: print(0)' '$Url' '$Post'"
+  }
+  "wget -S -qO /dev/null --post-data '$Post' '$Url' 2>&1 | awk '/^  HTTP\//{c=`$2} END{print c+0}'"
 }
 function Get-PveB64Decode([int]$Id) { if (Test-PveIdBsd $Id) { "/usr/local/bin/python3 -c 'import sys,base64; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))'" } else { 'base64 -d' } }
 function Send-PveLinuxToolkit([int]$Id) { # -> short commit of the copied branch, or $null when rounds use GitHub main
@@ -83,7 +94,8 @@ function Send-PveBsdToolkitCd([int]$Id, [string]$Br, [string]$Commit) {
   if (-not $had) { @{ ts = (Get-Date).ToString('o'); vol = $vol; why = 'FreeBSD toolkit CD' } | ConvertTo-Json -Compress | Add-Content $BflVolLog }
   Invoke-Pve PUT "$(Get-PveNodePath)/qemu/$Id/config" @{ ide2 = "$vol,media=cdrom" } | Out-Null
   Start-Sleep 5
-  Invoke-PveGuestSh $Id "mkdir -p /mnt/cptk; umount /mnt/cptk 2>/dev/null; mount_cd9660 /dev/cd0 /mnt/cptk && cp /mnt/cptk/cptk.tgz /home/$TplUser/.cptk.tgz && chown ${TplUser}:${TplUser} /home/$TplUser/.cptk.tgz; umount /mnt/cptk" 60 | Out-Null
+  # The exit status is the copy's, not umount's: a failed copy must fail here, not as a missing toolkit later.
+  Invoke-PveGuestSh $Id "mkdir -p /mnt/cptk; umount /mnt/cptk 2>/dev/null; { mount_cd9660 /dev/cd0 /mnt/cptk && cp /mnt/cptk/cptk.tgz /home/$TplUser/.cptk.tgz && chown ${TplUser}:${TplUser} /home/$TplUser/.cptk.tgz; }; rc=`$?; umount /mnt/cptk 2>/dev/null; exit `$rc" 60 | Out-Null
 }
 $LinuxOs  = [ordered]@{
   # os key = template key in pve.json; iso = vendor file in $OsIsoDir (also on colby-storage as bfl-os-<iso>)
@@ -114,8 +126,8 @@ function Invoke-PveGuestSh([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
     try { $r = Invoke-Pve POST "$(Get-PveNodePath)/qemu/$Id/agent/exec" @{ command = @((Get-PveGuestShell $Id), '-c', $Script) }; break }
     catch { if ($i -ge 4 -or "$_" -notmatch 'got timeout|guest agent is not running') { throw }; Start-Sleep 20 }
   }
-  $end = (Get-Date).AddSeconds($TimeoutSec)
-  do { Start-Sleep 1; $s = try { Invoke-Pve GET "$(Get-PveNodePath)/qemu/$Id/agent/exec-status?pid=$($r.pid)" } catch { if ("$_" -notmatch 'got timeout|guest agent is not running') { throw } } } until ($s.exited -or (Get-Date) -gt $end)
+  $end = (Get-Date).AddSeconds($TimeoutSec); $ms = 125
+  do { Start-Sleep -Milliseconds $ms; $ms = [math]::Min(1000, $ms * 2); $s = try { Invoke-Pve GET "$(Get-PveNodePath)/qemu/$Id/agent/exec-status?pid=$($r.pid)" } catch { if ("$_" -notmatch 'got timeout|guest agent is not running') { throw } } } until ($s.exited -or (Get-Date) -gt $end)
   if (-not $s.exited) { throw "guest command still running after $TimeoutSec s" }
   if ($s.exitcode) { throw "guest command exited $($s.exitcode): $($s.'err-data') $($s.'out-data')" }
   "$($s.'out-data')".TrimEnd()
@@ -199,7 +211,7 @@ function New-PveLinuxTemplate([ValidateScript({ $LinuxOs.Contains($_) })][string
   $c = Get-PveCfg
   $iso = Join-Path $IsoDir "bfl-tplinst-$Os.iso"
   New-PveLinuxInstallIso $Os $iso
-  try { $inst = Send-PveFile $iso $c.isoStorage iso } finally { Remove-Item $iso -Force }   # holds the password hash
+  try { $inst = Send-PveFile $iso $c.isoStorage iso -Replace } finally { Remove-Item $iso -Force }   # holds the password hash; -Replace: a left-over CD from an earlier attempt is stale
   $id = [int](Invoke-Pve GET '/cluster/nextid')
   Wait-PveTask (Invoke-Pve POST "$(Get-PveNodePath)/qemu" @{
       vmid = $id; name = "tplL-$Os"; pool = $c.pool; ostype = $(if ($LinuxOs[$Os].ostype) { $LinuxOs[$Os].ostype } else { 'l26' }); machine = 'q35'; bios = 'ovmf'; cpu = 'x86-64-v2-AES'
@@ -296,17 +308,19 @@ function Get-PveLinuxToolsIso([switch]$Bsd) {
   foreach ($b in $bins) { if (-not (Test-Path $b)) { throw "$b missing: make $plat" } }
   $run = Get-Content $runSrc -Raw
   # Scenarios with packages: {deb_cache: ./debs} (relative to /root/bf/scenario.yaml) install offline from debs/.
-  $debs = @(Get-ChildItem (Join-Path $RepoDir 'debs') -File -ErrorAction SilentlyContinue | Sort-Object Name)
+  # FreeBSD scenarios use {pkg_cache: ./pkgs} instead, and run-freebsd.sh copies pkgs/ from the CD.
+  $cache = if ($Bsd) { 'pkgs' } else { 'debs' }
+  $debs = @(Get-ChildItem (Join-Path $RepoDir $cache) -File -ErrorAction SilentlyContinue | Sort-Object Name)
   $h = (@($bins | ForEach-Object { (Get-FileHash $_).Hash }) + @($debs | ForEach-Object { "$($_.Name):$($_.Length)" }) + $run) -join ''
   $h = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($h)))).Hash.Substring(0, 8).ToLower()
   $iso = Join-Path $IsoDir $(if ($Bsd) { "bfl-ptools-bsd-$h.iso" } else { "bfl-ptools-$h.iso" })
   if (-not (Test-Path $iso)) {
-    $dir = Join-Path ([IO.Path]::GetTempPath()) 'bfl-ptools-cd'; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $dir | Out-Null
+    $dir = Join-Path ([IO.Path]::GetTempPath()) "bfl-ptools-cd-$plat-$PID"; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $dir | Out-Null
     Copy-Item $bins $dir; Copy-Item $runSrc $dir; Set-Content "$dir/bftools.txt" "Bluefire tools CD ($plat)"
     & chmod 0755 "$dir/bluefire" "$dir/bluefire-engine" (Join-Path $dir (Split-Path $runSrc -Leaf))
-    if ($debs) { New-Item -ItemType Directory "$dir/debs" | Out-Null; Copy-Item $debs.FullName "$dir/debs" }
-    New-IsoFromFolder $dir "$iso.part" 'BFTOOLS'; Remove-Item $dir -Recurse -Force
-    Move-Item "$iso.part" $iso   # only a complete ISO gets the final name
+    if ($debs) { New-Item -ItemType Directory "$dir/$cache" | Out-Null; Copy-Item $debs.FullName "$dir/$cache" }
+    New-IsoFromFolder $dir "$iso.part$PID" 'BFTOOLS'; Remove-Item $dir -Recurse -Force
+    Move-Item -Force "$iso.part$PID" $iso   # only a complete ISO gets the final name (parallel builders may race to it)
   }
   Send-PveFile $iso (Get-PveCfg).isoStorage iso
 }
@@ -322,14 +336,14 @@ function New-PveLinuxScenarioIso([string]$Scenario, [int]$Seed, [string]$Name) {
   Set-Content "$tmp/meta.env" "SEED=$Seed`nBF_HOSTNAME=$($Name.ToLower() -replace '[^a-z0-9-]', '')`n" -NoNewline
   Set-Content "$tmp/pass.txt" $pass -NoNewline
   $iso = Join-Path $IsoDir "bfl-scen-$Name.iso"; New-IsoFromFolder $tmp $iso 'BFSCEN'; Remove-Item $tmp -Recurse -Force
-  try { $vol = Send-PveFile $iso (Get-PveCfg).isoStorage iso } finally { Remove-Item $iso }
+  try { $vol = Send-PveFile $iso (Get-PveCfg).isoStorage iso -Replace } finally { Remove-Item $iso }
   @{ vol = $vol; pass = $pass }
 }
 
 $BuildProbeL = @'
 L=/var/log/bf-build.log
 fail=$(grep -a 'BF-FAILED' $L 2>/dev/null | tail -n1 | tr -d '"\\')
-last=$(grep -av '^\s*$' $L 2>/dev/null | tail -n1 | tr -d '"\\' | cut -c1-200)
+last=$(grep -av '^\s*$' $L 2>/dev/null | grep -avE '__CHECKLINE__' | tail -n1 | tr -d '"\\' | cut -c1-200)
 printf '{"host":"%s","launch":%s,"running":%s,"failed":"%s","last":"%s","bluefire":%s,"engine":"%s","readme":%s,"fq":%s}\n' \
   "$(hostname)" "$(test -e /etc/systemd/system/bf-launch.service && echo true || echo false)" \
   "$(systemctl is-active -q bf-launch.service && echo true || echo false)" "$fail" "$last" \
@@ -340,10 +354,10 @@ printf '{"host":"%s","launch":%s,"running":%s,"failed":"%s","last":"%s","bluefir
 $BuildProbeB = @'
 L=/var/log/bf-build.log
 fail=$(grep -a 'BF-FAILED' $L 2>/dev/null | tail -n1 | tr -d '"\\')
-last=$(grep -av '^[[:space:]]*$' $L 2>/dev/null | tail -n1 | tr -d '"\\' | cut -c1-200)
+last=$(grep -av '^[[:space:]]*$' $L 2>/dev/null | grep -avE '__CHECKLINE__' | tail -n1 | tr -d '"\\' | cut -c1-200)
 printf '{"host":"%s","launch":%s,"running":%s,"failed":"%s","last":"%s","bluefire":%s,"engine":"%s","readme":%s,"fq":%s}\n' \
   "$(hostname)" "$(test -x /usr/local/etc/rc.d/bf_launch && echo true || echo false)" \
-  "$(pgrep -qf run-freebsd.sh && echo true || echo false)" "$fail" "$last" \
+  "$(pgrep -qf '[r]un-freebsd.sh' && echo true || echo false)" "$fail" "$last" \
   "$(test -d /opt/bluefire && echo true || echo false)" "$(service bluefire_engine status >/dev/null 2>&1 && echo active || echo inactive)" \
   "$(ls /home/*/Desktop/README.html 2>/dev/null | wc -l | tr -d ' ')" "$(ls /home/*/Desktop/Forensics\ Question*.txt 2>/dev/null | wc -l | tr -d ' ')"
 '@
@@ -362,20 +376,33 @@ function New-PveLinuxPracticeVm {
     $c = Get-PveCfg; $body = @{ newid = $id; name = $Name; pool = $c.pool; full = [int][bool]$c.fullClone }
     if ($c.fullClone) { $body.storage = $c.storage; $body.format = 'qcow2' }
     try { Wait-PveTask (Invoke-Pve POST "$(Get-PveNodePath)/qemu/$tpl/clone" $body) 30; break }
-    catch { if ($i -ge 5 -or "$_" -notmatch 'already exists|lock') { throw }; Start-Sleep (Get-Random -Minimum 2 -Maximum 8) }
+    catch {
+      if ($i -ge 5 -or "$_" -notmatch 'already exists|lock') {
+        # A clone POST that timed out may still have made the VM: keep its state (failed) so Remove-PveVm deletes it and
+        # its CD. Otherwise delete the CD now: it holds the debug passphrase.
+        if (Test-PveCloneMade $id $Name) { Save-PveVm @{ name = $Name; vmid = $id; os = $os; linux = $true; bsd = $bsd; scenario = $Scenario; seed = $Seed; coachDebugPassphrase = $scen.pass; scenVol = $scen.vol; status = 'failed'; error = "clone did not finish: $_ (Remove-PveVm $Name)"; created = (Get-Date).ToString('o') } }
+        else { Remove-PveLinuxVolumes $scen.vol }
+        throw
+      }
+      Start-Sleep (Get-Random -Minimum 2 -Maximum 8)
+    }
   }
-  Invoke-Pve PUT "$(Get-PveNodePath)/qemu/$id/config" @{ ide2 = "$tools,media=cdrom"; ide3 = "$($scen.vol),media=cdrom"; memory = (Get-PveCfg).memoryMB; cores = (Get-PveCfg).cores; boot = 'order=scsi0' } | Out-Null
+  # State first: if anything below fails, Remove-PveVm can still find and delete this VM.
   $v = @{ name = $Name; vmid = $id; os = $os; linux = $true; bsd = $bsd; scenario = $Scenario; seed = $Seed; coachDebugPassphrase = $scen.pass; scenVol = $scen.vol; key = "coach-keys/$Name.key.html"; status = 'building'; created = (Get-Date).ToString('o') }
   Save-PveVm $v
+  Invoke-Pve PUT "$(Get-PveNodePath)/qemu/$id/config" @{ ide2 = "$tools,media=cdrom"; ide3 = "$($scen.vol),media=cdrom"; memory = (Get-PveCfg).memoryMB; cores = (Get-PveCfg).cores; boot = 'order=scsi0' } | Out-Null
   Wait-PveTask (Invoke-Pve POST "$(Get-PveNodePath)/qemu/$id/status/start")
   "$Name (VM $id, seed $Seed) building..."
   Complete-PveLinuxPracticeVm $Name $TimeoutMinutes
 }
 
+$BuildProbeL = $BuildProbeL.Replace('__CHECKLINE__', $PveCheckLineSh); $BuildProbeB = $BuildProbeB.Replace('__CHECKLINE__', $PveCheckLineSh)   # no check ids in "last"
+
 function Complete-PveLinuxPracticeVm([string]$Name, [int]$TimeoutMinutes = 60) {
   # Accept the build only when the guest shows it: bf-launch gone (run.sh removes it on success), /opt/bluefire, the engine
   # running, README.html and the Forensics Question files. Then shut down, drop the CDs, delete the scenario CD, snapshot.
   $v = Get-PveVm $Name; $id = $v.vmid; $t0 = Get-Date; $end = $t0.AddMinutes($TimeoutMinutes); $kick = [datetime]::MinValue
+  if (-not (Test-PveVmOurs $id $Name)) { throw "$Name : VM $id no longer exists" }
   $wantFq = (Get-Content (Get-PveScenarioFile $v.scenario) -Raw) -match 'type:\s*forensics\.'
   while ($true) {
     if ((Get-Date) -gt $end) { $v.status = 'timeout'; Save-PveVm $v; return "$Name : no finished build after $TimeoutMinutes min (Watch-PveLinuxVm $Name)" }
@@ -390,7 +417,7 @@ function Complete-PveLinuxPracticeVm([string]$Name, [int]$TimeoutMinutes = 60) {
     if ($p -and -not $p.running -and ((Get-Date) - $kick).TotalMinutes -gt 4 -and ((Get-Date) - $t0).TotalMinutes -gt 3) {
       $kick = Get-Date; try { Invoke-PveGuestSh $id $(if ($v.bsd) { 'service bf_launch onestart' } else { 'systemctl start --no-block bf-launch.service' }) 30 | Out-Null } catch { }
     }
-    Start-Sleep 30
+    Start-Sleep 10
   }
   "$Name built in $([int]((Get-Date) - $t0).TotalMinutes) min ($($p.fq) forensics questions, engine $($p.engine)); shutting down..."
   Stop-PveVm $id
@@ -405,23 +432,24 @@ function Complete-PveLinuxPracticeVm([string]$Name, [int]$TimeoutMinutes = 60) {
 function Resume-PveLinuxPracticeVms([string[]]$Names, [int]$TimeoutMinutes = 60) {
   # Pick builds back up (e.g. after this shell died), one job each.
   $me = Join-Path $PveDir 'pvel.ps1'
-  $jobs = foreach ($n in $Names) { Start-Job -Name $n { . $using:me; Complete-PveLinuxPracticeVm $using:n $using:TimeoutMinutes } }
-  $jobs | Receive-Job -Wait -AutoRemoveJob
+  $jobs = foreach ($n in $Names) { Start-Job -Name $n { . $using:me; $RepoDir = $using:RepoDir; $BfExe = $using:BfExe; Complete-PveLinuxPracticeVm $using:n $using:TimeoutMinutes } }
+  $jobs | Receive-Job -Wait -AutoRemoveJob -ErrorAction Continue   # one failed build must not hide the others' results
 }
 
 function New-PveLinuxPracticeVms([string[]]$Scenarios, [int]$TimeoutMinutes = 60) {
-  # Several at once, one job each. At most 3 Linux VMs run at a time (the cluster's hookscript stops the newest extra one).
-  if ($Scenarios.Count -gt 3) { throw 'at most 3 Linux VMs may run at once: build in batches of 3' }
+  # Several at once, one job each, as many at a time as the pool has room for (Start-PveJobQueue: the cluster's hookscript
+  # stops the newest VM over the cap); the rest start as earlier ones finish.
   $me = Join-Path $PveDir 'pvel.ps1'
-  Get-PveLinuxToolsIso | Out-Null   # upload the tools CD once, before the jobs race for it
-  $jobs = foreach ($s in $Scenarios) { Start-Job -Name $s { . $using:me; New-PveLinuxPracticeVm $using:s -TimeoutMinutes $using:TimeoutMinutes } }
-  $jobs | Receive-Job -Wait -AutoRemoveJob
+  # Upload each tools CD the batch needs once, before the jobs race for it (Linux and/or FreeBSD).
+  $Scenarios | ForEach-Object { Test-PveBsdOs (Get-PveLinuxOs $_) } | Sort-Object -Unique | ForEach-Object { Get-PveLinuxToolsIso -Bsd:$_ | Out-Null }
+  Start-PveJobQueue $Scenarios { $s = $args[0]; Start-Job -Name $s { . $using:me; $RepoDir = $using:RepoDir; $BfExe = $using:BfExe; New-PveLinuxPracticeVm $using:s -TimeoutMinutes $using:TimeoutMinutes } }
 }
 
 function Watch-PveLinuxVm([string]$Name, [int]$Lines = 15) {
   $id = (Get-PveVm $Name).vmid
   "$Name (VM $id): $(Get-PveStatus $id)"
-  try { Invoke-PveGuestSh $id "tail -n $Lines /var/log/bf-build.log 2>/dev/null || echo '(no build log)'" 60 } catch { '(guest agent not answering)' }
+  # The build log names every check ($PveCheckLineSh): those lines stay off the host's screen, for blind play.
+  try { Invoke-PveGuestSh $id "if [ -e /var/log/bf-build.log ]; then grep -avE '$PveCheckLineSh' /var/log/bf-build.log | tail -n $Lines; else echo '(no build log)'; fi" 60 } catch { '(guest agent not answering)' }
 }
 
 function Remove-PveLinuxVolumes([string[]]$Volumes) {
@@ -438,7 +466,7 @@ function Start-PveLinuxStudentJob([int]$Id, [string]$Tag, [string]$Script) {
   $bsd = Test-PveIdBsd $Id
   $d = if ($bsd) { '/var/run/bf-loop' } else { '/run/bf-loop' }; $pw = Get-PveStudentPassword; $ask = "/home/$TplUser/.cache/bf-$Tag.ask"
   Invoke-PveGuestSh $Id "install -d -m 0700 -o $TplUser -g $TplUser $d /home/$TplUser/.cache; rm -f $d/$Tag.* $ask" 60 | Out-Null
-  Write-PveLinuxGuestFile $Id "$ask" "#!/bin/sh`necho '$($pw.Replace("'", "'\''"))'`n"
+  Write-PveLinuxGuestFile $Id "$ask" "#!/bin/sh`nprintf '%s\n' '$($pw.Replace("'", "'\''"))'`n"   # printf: dash's echo expands backslashes
   Write-PveLinuxGuestFile $Id "$d/$Tag.sh" @"
 #!/usr/bin/env bash
 rm -f "`$0"
@@ -448,19 +476,25 @@ cd ~
 {
 $Script
 } >$d/$Tag.out 2>&1
+echo `$? >$d/$Tag.rc
 rm -f $ask
 echo done >$d/$Tag.done
 rm -f $d/step
 "@
   if ($bsd) {
-    Invoke-PveGuestSh $Id "chown ${TplUser}:${TplUser} $d/$Tag.sh $ask; chmod 0700 $d/$Tag.sh $ask; daemon -f -u $TplUser -p $d/$Tag.pid /usr/local/bin/bash $d/$Tag.sh" 60 | Out-Null
+    Invoke-PveGuestSh $Id "pgrep -qF $d/$Tag.pid 2>/dev/null && [ ! -e $d/$Tag.sh ] && exit 0; chown ${TplUser}:${TplUser} $d/$Tag.sh $ask; chmod 0700 $d/$Tag.sh $ask; daemon -f -u $TplUser -p $d/$Tag.pid /usr/local/bin/bash $d/$Tag.sh" 60 | Out-Null
   } else {
-    Invoke-PveGuestSh $Id "chown ${TplUser}: $d/$Tag.sh $ask; chmod 0700 $d/$Tag.sh $ask; systemctl reset-failed bf-loop-$Tag 2>/dev/null; systemd-run --quiet --unit bf-loop-$Tag --uid=$TplUser --gid=$TplUser /bin/bash $d/$Tag.sh" 60 | Out-Null
+    # Already running and our script already gone (it deletes itself first): a start the agent timed out on did begin,
+    # and the retry must not fail on it. An older job of the same tag still running (its new script is still there)
+    # falls through, and systemd-run fails loudly instead of this run collecting the old job's output.
+    Invoke-PveGuestSh $Id "systemctl is-active -q bf-loop-$Tag && [ ! -e $d/$Tag.sh ] && exit 0; chown ${TplUser}: $d/$Tag.sh $ask; chmod 0700 $d/$Tag.sh $ask; systemctl reset-failed bf-loop-$Tag 2>/dev/null; systemd-run --quiet --unit bf-loop-$Tag --uid=$TplUser --gid=$TplUser /bin/bash $d/$Tag.sh" 60 | Out-Null
   }
 }
 
+$PveJobRc = @{}   # tag -> exit status of the last student job with that tag ('' = it did not finish)
 function Wait-PveLinuxStudentJob([int]$Id, [string]$Tag, [int]$Minutes, [switch]$Soft) {
   # -Soft: $Minutes is what is left of the round. Running out is the round ending, not an error: collect what is there.
+  # The job's exit status ends up in $PveJobRc[$Tag].
   $bsd = Test-PveIdBsd $Id
   $d = if ($bsd) { '/var/run/bf-loop' } else { '/run/bf-loop' }; $end = (Get-Date).AddMinutes($Minutes); $gone = 0
   $alive = if ($bsd) { "pgrep -qF $d/$Tag.pid" } else { "systemctl is-active -q bf-loop-$Tag" }
@@ -472,8 +506,9 @@ function Wait-PveLinuxStudentJob([int]$Id, [string]$Tag, [int]$Minutes, [switch]
       if ($Soft) { Write-Warning "$Tag : the round's time ran out while it was still running; collecting what it wrote"; break }
       throw "$Tag still running after $Minutes min"
     }
-    Start-Sleep 15
+    Start-Sleep $(if (((Get-Date) - $end.AddMinutes(-$Minutes)).TotalSeconds -lt 60) { 3 } else { 10 })   # short jobs end quickly
   }
+  $PveJobRc[$Tag] = "$(try { Invoke-PveGuestSh $Id "cat $d/$Tag.rc 2>/dev/null; true" 60 } catch { '' })".Trim()
   Invoke-PveGuestSh $Id "cat $d/$Tag.out 2>/dev/null; rm -f $d/$Tag.* $d/step" 120
 }
 
@@ -498,6 +533,7 @@ function Start-PveLinuxRound([string]$Name) {
   $v = Get-PveVm $Name; $id = $v.vmid
   if ($v.status -notin 'ready', 'played') { throw "$Name is $($v.status), not ready" }
   Set-PvePhase $Name 'reverting to practice and booting'
+  if (-not (Test-PveVmOurs $id $Name)) { throw "$Name : VM $id no longer exists" }
   Stop-PveVm $id -Hard
   Wait-PveTask (Invoke-Pve POST "$(Get-PveNodePath)/qemu/$id/snapshot/practice/rollback")
   Invoke-Pve PUT "$(Get-PveNodePath)/qemu/$id/config" @{ memory = (Get-PveCfg).memoryMB; cores = (Get-PveCfg).cores } | Out-Null
@@ -507,7 +543,11 @@ function Start-PveLinuxRound([string]$Name) {
   if (-not (Wait-PveAgent $id 15)) { throw "$Name : guest agent never came up" }
   Set-PvePhase $Name 'waiting for the engine''s first scoring pass'
   $end = (Get-Date).AddMinutes(20)
-  do { Start-Sleep 15; $r = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { $null } } until ($r.ready -or (Get-Date) -gt $end)
+  while ($true) {
+    $r = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { $null }
+    if ($r.ready -or (Get-Date) -gt $end) { break }
+    Start-Sleep 5
+  }
   if (-not $r.ready) { throw "$Name : the engine was not ready after 20 min" }
   $t0 = Get-Date
   # Do not press Start here. The scored clock (time_limit) runs from Start, and the read-only audit
@@ -535,23 +575,22 @@ function Start-PveLinuxRound([string]$Name) {
          elseif ($tk) { Set-Content "$dir/toolkit.txt" $tk; "cat .cptk.b64.* | $(Get-PveB64Decode $id) | tar -xz && rm -f .cptk.b64.*" } else { "$(Get-PveHttpCmd $id $CpTarUrl) | tar -xz" }
   Start-PveLinuxStudentJob $id forensics "cd ~ && $get && rm -rf cp-linux && mv $CpDirL cp-linux && cd $sub && cp config.conf.example config.conf && cd ~/cp-linux && { $fr; } > ~/Desktop/Forensics-Report-`$(date +%Y%m%d-%H%M%S).txt"
   Set-Content "$dir/forensics.out" (Wait-PveLinuxStudentJob $id forensics (Get-PveStepMinutes $dl 20) -Soft:$soft)
+  # Without the toolkit every later step would run against nothing and log a meaningless score.
+  if ((Invoke-PveGuestSh $id "test -d /home/$TplUser/$sub && echo yes || echo no" 60) -ne 'yes') {
+    throw "$Name : the toolkit was not downloaded or unpacked (exit $($PveJobRc['forensics'])): see $dir/forensics.out"
+  }
   Set-Content "$dir/report.txt" (Invoke-PveGuestSh $id "f=`$(ls -t /home/$TplUser/Desktop/Forensics-Report-*.txt 2>/dev/null | head -n1); [ -n `"`$f`" ] && cat `"`$f`" || true" 60)
+  # The audit (run-all.sh --audit) and recon (recon.sh --deep, or full-audit.sh on FreeBSD) are both read-only and write
+  # their own log files (cp-log-*, cp-recon-* / cp-full-audit-*): run them side by side, then collect both.
   if (-not (Test-PveTimeUp $dl)) {
     Start-PveLinuxStudentJob $id audit "cd ~/$sub && sudo -A ./run-all.sh --audit"
+    if ($bsd) { Start-PveLinuxStudentJob $id recon 'cd ~/cp-linux/freebsd && sudo -A ./full-audit.sh --no-net' }
+    else { Start-PveLinuxStudentJob $id recon 'cd ~/cp-linux && if [ -x recon.sh ]; then sudo -A ./recon.sh --deep; else echo "no recon.sh in this toolkit"; fi' }
     Set-Content "$dir/audit.out" (Wait-PveLinuxStudentJob $id audit (Get-PveStepMinutes $dl 90) -Soft:$soft)
     Set-Content "$dir/audit.txt" (Invoke-PveGuestSh $id 'f=$(ls -t /root/cp-log-*.txt 2>/dev/null | head -n1); [ -n "$f" ] && cat "$f" || true' 60)
-  }
-  # recon.sh (read-only, what the author changed), when the toolkit version has it.
-  if (Test-PveTimeUp $dl) {
-    # the round's time ran out before recon: nothing more to run
-  } elseif ($bsd) {
-    Start-PveLinuxStudentJob $id recon 'cd ~/cp-linux/freebsd && sudo -A ./full-audit.sh --no-net'
     Set-Content "$dir/recon.out" (Wait-PveLinuxStudentJob $id recon (Get-PveStepMinutes $dl 120) -Soft:$soft)
-    Set-Content "$dir/recon.txt" (Invoke-PveGuestSh $id 'f=$(ls -t /root/cp-full-audit-*.txt 2>/dev/null | head -n1); [ -n "$f" ] && cat "$f" || true' 60)
-  } else {
-    Start-PveLinuxStudentJob $id recon 'cd ~/cp-linux && if [ -x recon.sh ]; then sudo -A ./recon.sh --deep; else echo "no recon.sh in this toolkit"; fi'
-    Set-Content "$dir/recon.out" (Wait-PveLinuxStudentJob $id recon (Get-PveStepMinutes $dl 120) -Soft:$soft)
-    Set-Content "$dir/recon.txt" (Invoke-PveGuestSh $id 'f=$(ls -t /root/cp-recon-*.txt 2>/dev/null | head -n1); [ -n "$f" ] && cat "$f" || true' 60)
+    $rlog = if ($bsd) { 'cp-full-audit' } else { 'cp-recon' }
+    Set-Content "$dir/recon.txt" (Invoke-PveGuestSh $id "f=`$(ls -t /root/$rlog-*.txt 2>/dev/null | head -n1); [ -n `"`$f`" ] && cat `"`$f`" || true" 60)
   }
   $timeUp = Test-PveTimeUp $dl
   @{ name = $Name; vmid = $id; scenario = $v.scenario; seed = $v.seed; os = $v.os; started = $t0.ToString('o'); auditSec = [int]((Get-Date) - $t0).TotalSeconds
@@ -567,14 +606,19 @@ function Start-PveLinuxRound([string]$Name) {
   "Next: write config.conf from those (docs/config-from-readme-linux.md in cp-linux-hardening), then  Invoke-PveLinuxRun $Name <config.conf>"
 }
 
-function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes = 4, [string]$Note = '') {
+function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes = 2, [string]$Note = '') {
   # Paste 2 as the student: write config.conf, then apply every module unattended (APPLY on stdin, CP_ASSUME_YES=1;
   # ENABLE_LOCKOUT/FORENSICS_DONE forced to yes, since no one is at a terminal). Then settle and collect.
   $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
   # Paste 1 left a gated image unstarted so the audit would not freeze the score. Start now.
-  $round = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { $null }
+  # One agent timeout must not skip the Start press: retry, and refuse to apply on an unstarted round.
+  $round = $null
+  for ($i = 0; $i -lt 6 -and -not $round; $i++) { $round = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { Start-Sleep 10; $null } }
+  if (-not $round) { throw "$Name : the engine did not answer /api/round; the round was not started" }
   if ($round.gated -and -not $round.started) {
     Invoke-PveGuestSh $id "$(Get-PveHttpCmd $id http://127.0.0.1:8640/start 'team=') >/dev/null" 60 | Out-Null
+    $round = Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json
+    if (-not $round.started) { throw "$Name : pressed Start round, but the engine says the round has not started" }
   }
   $dl = Get-PveRoundDeadline $(try { Get-PveLinuxReport $id } catch { $null })
   if (-not $dl -and $rj.deadline) { $dl = [datetime]$rj.deadline }
@@ -594,24 +638,49 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   if ($tk) { Set-Content "$dir/toolkit.txt" $tk; $fresh = "cd ~ && $unpack && rm -rf cp-linux && mv $CpDirL cp-linux && " }
   Start-PveLinuxStudentJob $id run "${fresh}cd ~/cp-linux && echo '$b64' | $dec > /home/$TplUser/$sub/config.conf && { [ ! -f forensics-answer.py ] || sudo -A python3 -I ./forensics-answer.py --apply; } && cd ~/$sub && printf 'APPLY\n' | sudo -A env CP_ASSUME_YES=1 ./run-all.sh --apply"
   Wait-PveLinuxStudentJob $id run (Get-PveStepMinutes $dl 75) -Soft:($null -ne $dl) | Set-Content "$dir/run.out"
+  Set-Content "$dir/run.rc" $PveJobRc['run']   # '' = run-all.sh did not finish (time ran out or the job died)
+  if ($PveJobRc['run'] -ne '0') { Write-Warning "$Name : run-all.sh exit status '$($PveJobRc['run'])' (see $dir/run.out)" }
   Complete-PveLinuxRun $Name ([int]((Get-Date) - $t1).TotalSeconds) $SettleMinutes $Note
 }
 
-function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 4, [string]$Note = '') {
-  # Wait until the score is max or has stood still $SettleMinutes, collect the run log + coach debug view, append results.ndjson.
+function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 2, [string]$Note = '') {
+  # Wait until the score is max or has stood still for $SettleMinutes over at least two scoring passes, collect the run
+  # log + coach debug view, append results.ndjson. Each wait presses the engine's own "Score now" (POST /score, a
+  # competitor's button), so the passes come from that, not from the 60 s interval. Fixes that only take effect minutes
+  # after run-all.sh ends (a service that restarts late) need a longer -SettleMinutes.
   $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
   if (-not $RunSec -and (Test-Path "$dir/run.out")) { $RunSec = [int]((Get-Item "$dir/run.out").LastWriteTime - (Get-Item "$dir/config.conf").LastWriteTime).TotalSeconds }
   Set-PvePhase $Name "settling: waiting until the score hits max or stays put $SettleMinutes min"
-  $last = $null; $since = Get-Date; $hardEnd = (Get-Date).AddMinutes(30)
+  $last = $null; $since = Get-Date; $same = 0; $hardEnd = (Get-Date).AddMinutes(30); $rep = $null
   if ($rj.deadline -and ([datetime]$rj.deadline).AddMinutes(5) -lt $hardEnd) { $hardEnd = ([datetime]$rj.deadline).AddMinutes(5) }   # the score is final at the deadline
-  do {
-    Start-Sleep 30
-    $rep = try { Get-PveLinuxReport $id } catch { $null }; if (-not $rep) { continue }
-    $sig = "$($rep.points)/$($rep.penalties)"; if ($sig -ne $last) { $last = $sig; $since = Get-Date }
-  } until (($rep.points -ge $rep.max -and $rep.penalties -eq 0) -or $rep.time_up -or ((Get-Date) - $since).TotalMinutes -ge $SettleMinutes -or (Get-Date) -gt $hardEnd)
+  $kick = "$(Get-PveHttpCmd $id http://127.0.0.1:8640/score 'x=1') >/dev/null"
+  while ($true) {
+    try { Invoke-PveGuestSh $id $kick 600 | Out-Null } catch { }   # one synchronous scoring pass
+    $r2 = try { Get-PveLinuxReport $id } catch { $null }   # a failed read keeps the last good report
+    if ($r2) {
+      $rep = $r2
+      $sig = "$($rep.points)/$($rep.penalties)"; if ($sig -ne $last) { $last = $sig; $since = Get-Date; $same = 0 } else { $same++ }
+      if (($rep.points -ge $rep.max -and $rep.penalties -eq 0) -or $rep.time_up) { break }
+      if ($same -ge 2 -and ((Get-Date) - $since).TotalMinutes -ge $SettleMinutes) { break }
+    }
+    if ((Get-Date) -gt $hardEnd) { break }
+    Start-Sleep 20
+  }
+  if (-not $rep) { throw "$Name : no score report from the engine while settling; run Complete-PveLinuxRun $Name again" }
+  # End the round before anything shows the misses: one last pass, then the score is final, so the row records it and
+  # nothing seen below can change it. /debug's pass is frozen after this: it returns at once.
+  # An image built before the review page existed answers 404: it keeps the settled report and has no key to save.
+  Set-PvePhase $Name 'ending the round (one last scoring pass), then collecting'
+  try { $code = "$(Invoke-PveGuestSh $id (Get-PveHttpCodeCmd $id 'http://127.0.0.1:8640/review' 'confirm=end') 900)".Trim(); $r2 = Get-PveLinuxReport $id }
+  catch { throw "$Name : could not end the round ($($_.Exception.Message.Trim())); nothing was collected. Run Complete-PveLinuxRun $Name again" }
+  $noReview = $code -eq '404'
+  if ($noReview) { Write-Warning "$Name : this image has no review page (built before it existed): the round stays open, and there is no answer key" }
+  elseif (-not $r2.ended) { throw "$Name : the engine did not end the round (HTTP $code); nothing was collected. Run Complete-PveLinuxRun $Name again" }
+  else { $rep = $r2 }
   $rep | ConvertTo-Json -Depth 6 | Set-Content "$dir/score.json"
   $log = Invoke-PveGuestSh $id 'f=$(ls -t /root/cp-log-*.txt 2>/dev/null | head -n1); [ -n "$f" ] && cat "$f" || true' 120
-  $dbg = Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/debug "pass=$($v.coachDebugPassphrase)") 600   # a full scoring pass
+  $dbg = Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/debug "pass=$($v.coachDebugPassphrase)") 600   # frozen now: returns at once
+  if ($dbg -notmatch '<tr>') { Write-Warning "$Name : /debug gave no check table (wrong passphrase in vms/$Name.json?): misses not recorded" }
   $errors = @("$log" -split "`r?`n" | Where-Object { $_ -match '\[ERROR\]' })
   Set-Content "$dir/cp-log.txt" $log; Set-Content "$dir/cp-errors.txt" ($errors -join "`n"); Set-Content "$dir/debug.html" $dbg
   $misses = @(Get-PveMisses $dbg)
@@ -624,12 +693,13 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     roundSec = $rep.elapsed; auditSec = $rj.auditSec; runSec = $RunSec; totalSec = [int]((Get-Date) - [datetime]$rj.started).TotalSeconds
     timeLimit = $rep.time_limit; timeUp = [bool]$rep.time_up
     timings = $timings; errors = $errors.Count; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
+    runExit = $(if (Test-Path "$dir/run.rc") { (Get-Content "$dir/run.rc" -Raw).Trim() } else { $null })
   }
   $row | ConvertTo-Json -Compress -Depth 4 | Add-Content $Results
   $v = Get-PveVm $Name; $v.status = 'played'; $v.phase = ''; Save-PveVm $v
   "$Name : $($row.score)/$($row.max) ($($row.pct)%)  round $([int]($rep.elapsed / 60)) min, run $([int]($RunSec / 60)) min"
   if ($misses) { 'MISSES:'; $misses | ForEach-Object { "  $_" } }
-  Save-PveLinuxAnswerKey $Name
+  if (-not $noReview) { Save-PveLinuxAnswerKey $Name }   # the round is already ended: this fetches the key
 }
 
 function Save-PveLinuxAnswerKey([string]$Name) {

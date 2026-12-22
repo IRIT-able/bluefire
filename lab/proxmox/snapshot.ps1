@@ -33,7 +33,7 @@ $rep = try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8640/api/repor
    checks = @($build | Where-Object { $_ -match '^== \S+ \([^)]+\)$' -and $_ -notmatch '^== (accounts|README|scoring engine|cleanup)' }).Count
    stage = @($build | Where-Object { $_ -match '^== (accounts|README|scoring engine|cleanup)' } | Select-Object -Last 1) -join ''
    failed = @($build | Where-Object { $_ -match 'BF-FAILED' } | Select-Object -Last 1) -join ''
-   tail = @($build | Select-Object -Last 3 | ForEach-Object { [string]$_ }); step = $step
+   tail = @($build | Where-Object { $_ -notmatch '__CHECKLINE__' } | Select-Object -Last 3 | ForEach-Object { [string]$_ }); step = $step   # no check ids on the dashboard
    cpFixed = @($cp -match '^\[\+\]').Count; cpWarn = @($cp -match '^\[!\]').Count
    cpLast = @($cp -notmatch '^\[t\]' | Select-Object -Last 2)
    score = if ($rep) { @{ p = $rep.points; pen = $rep.penalties; max = $rep.max; found = $rep.found; scored = $rep.scored; el = $rep.elapsed; lim = $rep.time_limit; wait = [bool]$rep.waiting; seq = $rep.seq } } } | ConvertTo-Json -Compress -Depth 4
@@ -41,6 +41,8 @@ $rep = try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8640/api/repor
 
 # The same fields from a Linux guest (bash + python3, both on every Ubuntu/Mint/Debian desktop): build log, round step
 # (/run/bf-loop), cp-linux-hardening's log, live score.
+$script:GuestProbe = $script:GuestProbe.Replace('__CHECKLINE__', $PveCheckLine.Replace("'", "''"))   # pve.ps1's filter
+
 $script:GuestProbeL = @'
 python3 - <<'PY'
 import glob, json, os, re, urllib.request
@@ -59,7 +61,8 @@ print(json.dumps({
   'launch': os.path.exists('/etc/systemd/system/bf-launch.service'), 'bluefire': os.path.isdir('/opt/bluefire'),
   'checks': len([l for l in build if re.match(r'^== \S+ \([^)]+\)$', l) and not re.match(r'^== (accounts|README|scoring engine|cleanup)', l)]),
   'stage': next((l for l in reversed(build) if re.match(r'^== (accounts|README|scoring engine|cleanup)', l)), ''),
-  'failed': next((l for l in reversed(build) if 'BF-FAILED' in l), ''), 'tail': build[-3:], 'step': step,
+  'failed': next((l for l in reversed(build) if 'BF-FAILED' in l), ''), 'step': step,
+  'tail': [l for l in build if not re.search(r'^== \S+ \([^)]*\) *$|^ +\S+ \([^)]*\): expected |check \S+ \([^)]*\): inject failed', l)][-3:],   # no check ids on the dashboard
   'cpFixed': sum('[CHANGED]' in l for l in st), 'cpWarn': sum(('[REPORT' in l or '[ERROR]' in l) for l in st), 'cpLast': st[-2:],
   'score': {'p': rep['points'], 'pen': rep['penalties'], 'max': rep['max'], 'found': rep['found'], 'scored': rep['scored'], 'el': rep['elapsed'],
             'lim': rep.get('time_limit'), 'wait': bool(rep.get('waiting')), 'seq': rep.get('seq')} if rep else None}))
@@ -106,7 +109,7 @@ function Get-BfLabSnapshot([switch]$NoGuest, [switch]$StatusFile) {
     $all = @(Invoke-Pve GET '/cluster/resources')   # everything the token can see: nodes, every VM (any pool or none), storage
     $res = @($all | Where-Object { $_.type -in 'qemu', 'lxc' -and $_.pool -in $Pools } | Sort-Object vmid)
   } catch { $snap.error = "$_" }
-  $vms = @{}; foreach ($v in Get-PveVms) { $vms[[int]$v.VmId] = Get-PveVm $v.Name }
+  $vms = @{}; foreach ($v in Get-PveVms) { try { $vms[[int]$v.VmId] = Get-PveVm $v.Name } catch { } }   # a state file deleted meanwhile (Remove-PveVm) is skipped
 
   if (-not $snap.error) {
     $cpu = $node.cpu * 100; $mem = 100 * $node.memory.used / $node.memory.total
@@ -141,6 +144,9 @@ function Get-BfLabSnapshot([switch]$NoGuest, [switch]$StatusFile) {
         if ($o) { try { $S.guest[$id] = "$o" | ConvertFrom-Json; $S.guestAt[$id] = $now } catch { } }
       }
       if ($S.jobs.ContainsKey($id)) { continue }
+      # A guest probe starts a process in the guest and reads its logs: at most one every 20 s per VM, however often
+      # the snapshot is taken (watch.ps1 redraws every few seconds), so the dashboard does not slow the build it shows.
+      if ($S.guestAt[$id] -and ($now - $S.guestAt[$id]).TotalSeconds -lt 20) { continue }
       $lin = Test-LinuxVm $r $vms[$id]
       if ($StatusFile) { $S.jobs[$id] = Start-ThreadJob { . $using:PveScript; & ([scriptblock]::Create($using:GuestStatusFn)) $using:id $using:lin } }
       elseif (-not $NoGuest) {

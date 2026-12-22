@@ -220,3 +220,8 @@ Teams copy the same image to their own machines, so hardware, MAC, time zone and
 - **Choice:** `program.prohibited` whose installer is not in `msi_cache` writes an Uninstall key named `bf-stub-…` with that display name and no uninstall command. Removing the key is the fix. A real `msiexec` failure still fails the build.
 - **Considered:** requiring every scenario to ship the MSI (builds then depend on installers we may not have), and skipping the check (the image would not score it).
 - **Why:** planted programs are inert stand-ins. The check only looks at the display name. A required program still needs a real installer.
+
+## D46. A round ends before its misses are read, and settling forces scoring passes
+- **Choice:** after the run, the pipeline presses the engine's own "Score now" (`POST /score`) between reads and calls the score settled after two more unchanged passes and a short quiet time (Windows 3 min, Linux 2 min). It then ends the round (`POST /review`), records that final report, and only then opens the coach debug view and the answer key.
+- **Considered:** the old wall-clock wait (6 or 4 idle minutes, during which the engine might score only once or twice on a domain controller), and reading `/debug` before ending the round.
+- **Why:** passes are what change a score, not minutes, so counting forced passes is both faster and surer. Reading the misses while the round could still score broke the blind rule for the pipeline's own player, and the frozen score after `/review` could differ from the one logged. After the end every pass is frozen and instant, so `/debug` no longer costs a full pass. A fix that only takes effect minutes after the run needs a longer `-SettleMinutes`.

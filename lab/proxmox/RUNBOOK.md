@@ -154,7 +154,7 @@ as a PNG. Ubuntu 24.04's desktop installer ignores `shutdown: reboot`, so a late
 ### 3.6 Build practice VMs
 
 ```powershell
-New-PvePracticeVms winserver2022-files-hard, windows11-tax-hard, winserver2022-web-hard     # Windows, 3 at a time
+New-PvePracticeVms winserver2022-files-hard, windows11-tax-hard, winserver2022-web-hard     # Windows, as many at once as the pool has room for (3), the rest queue
 New-PveLinuxPracticeVms debian12-hard, mint21-ssh-medium, freebsd15-easy                     # Linux host
 ```
 
@@ -183,24 +183,30 @@ Per practice VM. A Server round is about 10 to 15 minutes to final score; allow 
 2. **Write the config** from `readme.txt` and `report.txt` only (plus the toolkit's own read-only audit output; section
    6). Follow `windows/CONFIG-FROM-README.md` in the toolkit repo (Linux: `docs/config-from-readme-linux.md`).
 3. `Invoke-PveRun <name> <config.psd1>`: runs `CP-Run.ps1 -ForensicsDone` as `student` (a one-shot scheduled task,
-   deleted right after it starts; stdin from NUL), waits for the run, then **settles**: waits until the score is at
-   max, or has not moved for 6 minutes with no background window still working (app updates, features, Defender scan
-   do not count), up to 45 minutes. It then collects the run log, `CP-Errors`, per-module `[t]` timings and the coach
-   debug view, computes the misses and appends a line to `results.ndjson`. `Complete-PveRun <name>` redoes this
-   collection if the shell died.
+   deleted right after it starts; stdin from NUL), waits for the run, then **settles**: presses the engine's own
+   "Score now" (`POST /score`) every 15 s and waits until the score is at max, or has not moved for 3 minutes and two
+   more passes with no background window still working (app updates, features, Defender scan do not count), up to 45
+   minutes. It then **ends the round** (`POST /review`: one last pass, then the score is final), records that final
+   score (an image built before the review page answers 404: its round stays open and it has no key), and only then
+   collects the run log, `CP-Errors`, per-module `[t]` timings and the coach debug view, computes
+   the misses and appends a line to `results.ndjson`. `Complete-PveRun <name>` redoes this collection if the shell died.
 
 **Linux and FreeBSD**
 
 1. `Start-PveLinuxRound <name>`: same revert, boot, start; saves `readme.txt` and the Forensics Question files; as
    `student` (through `sudo -A` and a one-time askpass helper, in a detached `systemd-run` unit) fetches the toolkit,
-   writes the forensics report (read-only sections of `forensics-helpers.sh`), runs `run-all.sh --audit` (`audit.txt`)
-   and `recon.sh` (`recon.txt`; on FreeBSD `full-audit.sh`).
+   writes the forensics report (read-only sections of `forensics-helpers.sh`), then runs `run-all.sh --audit`
+   (`audit.txt`) and `recon.sh` (`recon.txt`; on FreeBSD `full-audit.sh`) side by side: both are read-only and keep
+   separate logs. It stops with an error if the toolkit did not arrive, instead of auditing nothing.
 2. Write `config.conf` from README + report + audit (`docs/config-from-readme-linux.md` in the toolkit repo).
 3. `Invoke-PveLinuxRun <name> <config.conf>`: appends `ENABLE_LOCKOUT="yes"` and `FORENSICS_DONE="yes"` (nobody is at a
    terminal), re-copies the toolkit branch so fixes made after step 1 are played, answers Forensics Questions
    automatically (`forensics-answer.py --apply`), then `printf 'APPLY\n' | sudo -A env CP_ASSUME_YES=1 ./run-all.sh --apply`;
-   settles (4 minutes still, 30 minutes maximum), collects, appends to `results.ndjson`. `Complete-PveLinuxRun <name>`
-   recollects.
+   settles, collects, appends to `results.ndjson` (with `runExit`, run-all.sh's exit status). Settling presses the
+   engine's own "Score now" (`POST /score`) every 20 s and stops at the maximum, at time up, or when the score has held
+   for 2 minutes over at least two passes (`-SettleMinutes` for longer; 30 minutes at most). Then it ends the round and
+   records the final score before it opens the debug view, as on Windows (an image built before the review page keeps
+   its round open, and has no key to save). `Complete-PveLinuxRun <name>` recollects.
 
 **After each round** the host reads the `MISSES:` list (diagnosis only, from the coach view) and for each miss decides:
 toolkit bug (fix the toolkit, commit locally), scenario/engine bug (report to the coordinator, do not edit the scenario
