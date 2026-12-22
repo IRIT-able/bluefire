@@ -154,9 +154,12 @@ as a PNG. Ubuntu 24.04's desktop installer ignores `shutdown: reboot`, so a late
 ### 3.6 Build practice VMs
 
 ```powershell
-New-PvePracticeVms winserver2022-files-hard, windows11-tax-hard, winserver2022-web-hard     # Windows, as many at once as the pool has room for (3), the rest queue
-New-PveLinuxPracticeVms debian12-hard, mint21-ssh-medium, freebsd15-easy                     # Linux host
+New-PvePracticeVms <blind scenario>, <blind scenario>          # Windows, as many at once as the pool has room for (3), the rest queue
+New-PveLinuxPracticeVms <blind scenario>, <blind scenario>     # Linux host
 ```
+
+Only blind scenarios are built (section 6 has how to point the scripts at a blind tree): one that is in the public
+`scenarios/` folder is refused before anything is uploaded. `-AllowPublic` is for engine and build tests.
 
 A build makes a linked clone, attaches the tools CD (the `bluefire` binaries; Windows also `installers\`; re-uploaded
 only when its hash changes) and a scenario CD (holds the answers; deleted from cluster storage after the build),
@@ -267,8 +270,8 @@ Purpose: measure how the toolkit does on an image its author did not tune for.
 6. **Fix** the toolkit, commit locally, then **replay**: revert and play again. Record as `note: replay after <fix>`.
 7. **Blind builds from another tree.** To build a blind branch without touching your main checkout, fetch it from the
    private repo with the deploy key, make a git worktree of the branch, build `dist/windows` and `dist/linux` there, and in one `pwsh` process load `pve.ps1`, set `$RepoDir` and
-   `$BfExe` to the worktree, then call `New-PvePracticeVm <scenario>` (singular: `New-PvePracticeVms` starts jobs that reload
-   `pve.ps1` and lose the override). If a blind build fails, have someone else read the build log and report only the cause.
+   `$BfExe` to the worktree, then call `New-PvePracticeVm <scenario>` or `New-PvePracticeVms` (its jobs take
+   both overrides along). If a blind build fails, have someone else read the build log and report only the cause.
 8. **Report** both numbers per scenario. Misses that came from a scenario bug are listed separately and do not count
    against the toolkit; the author fixes the scenario on its branch.
 9. **Answer key after the round only.** Do not run `bluefire key` or write `coach-keys/` before or during a blind round.

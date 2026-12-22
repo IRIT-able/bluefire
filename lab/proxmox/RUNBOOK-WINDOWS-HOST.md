@@ -77,7 +77,7 @@ which give away answers), `lab/proxmox/vms/` (per-VM state with coach passphrase
 
 All commands run from `~/bluefire` in `pwsh` with `. ./lab/proxmox/pve.ps1` loaded. Long steps go in tmux:
 ```bash
-tmux new -d -s build1 "bash -lc 'cd ~/bluefire && pwsh -NoProfile -Command \". ./lab/proxmox/pve.ps1; New-PvePracticeVms winserver2022-dc-hard, winserver2022-state-hard, windows11-tax-hard\" 2>&1 | tee ~/logs/build1.log'"
+tmux new -d -s build1 "bash -lc 'cd ~/bluefire && pwsh -NoProfile -Command \". ./lab/proxmox/pve.ps1; \\\$RepoDir = Join-Path \\\$HOME bf-blind; \\\$BfExe = Join-Path \\\$HOME bf-blind/dist/linux/bluefire; New-PvePracticeVms <blind scenario>, <blind scenario>\" 2>&1 | tee ~/logs/build1.log'"
 lab/proxmox/tools/buildwatch.sh &     # returns when a build log gains a DONE: or FAILED line
 ```
 
@@ -107,6 +107,12 @@ lab/proxmox/tools/buildwatch.sh &     # returns when a build log gains a DONE: o
 `C:\Windows\Temp\bf-build.log`, services, files).
 
 ## 4. Blind rounds (scenarios you have not seen)
+
+**Only blind scenarios are built and played** (Colby, 2026-12-22), on Windows and Linux: no public easy, medium or hard
+ones. The build commands refuse any scenario whose yaml is in `scenarios/` of the checkout the scripts are loaded from,
+before anything is uploaded or cloned, so load them from the public `main` checkout and point `$RepoDir` at the blind
+tree. For an engine or build test only, add `-AllowPublic` (or `"allowPublicScenarios": true` in `pve.json`, and take it
+out again afterwards).
 
 A scenario author publishes a branch (e.g. `blind-1`). Play it without reading it first:
 ```bash
