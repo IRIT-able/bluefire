@@ -4,6 +4,7 @@ This file logs what changed in bluefire: the scoring engine, the check kinds, th
 
 ## Pending (not on main yet)
 
+- (pending) Branch `feat/ps-worker`, pipeline: a Windows build whose scenario needs an old installer that is missing from `installers/` stops before it makes a VM, instead of failing late in the build after a clone and two boots. New `bluefire validate --installers DIR` (exit 3 when one is missing, names on stderr); the pipeline's own message gives no names.
 - (pending) Branch `feat/ps-worker`, engine: a Windows build (and `bluefire selftest`) sends its PowerShell scripts to one long-lived powershell.exe instead of starting one per script. Each start cost 1 to 5 s on a practice VM and a build runs a few hundred scripts, so this should cut minutes off every Windows image. Each script still runs in its own scope with the old preferences (set globally while it runs, for CDXML cmdlets), errors and exit rule, and with NUL as stdin; scripts that can `exit` still get their own process, a hung script times out and the next gets a fresh worker, and the scoring engine never uses it. `BF_PS_WORKER=0` turns it off. User-rights temp files are now named per script, not per process. See D47.
 
 - Linux practice rounds press Start when the apply begins, not before the read-only audit. The scored clock was running through a long audit and a stuck login, so a round froze at 0 before the toolkit's fixes could count.

@@ -67,6 +67,12 @@ type AfterCleanup interface {
 	AfterCleanup(c *Ctx) error
 }
 
+// NeedsInstaller is implemented by modules whose Inject cannot work without a file in packages.msi_cache
+// (others fall back to a stand-in). `bluefire validate --installers DIR` finds a missing one before a VM exists.
+type NeedsInstaller interface {
+	Installer() string // the name host.FindInstaller looks up
+}
+
 // Account is an authorized administrator listed in the README.
 type Account struct {
 	Name     string `json:"name" yaml:"name"`

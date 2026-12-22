@@ -39,7 +39,7 @@ var commands []command
 
 func init() {
 	commands = append(commands,
-		command{"validate", "<scenario.yaml> [--seed N] [--json]", "check a scenario file and report every problem with file:line:col", cmdValidate},
+		command{"validate", "<scenario.yaml> [--seed N] [--json] [--installers DIR]", "check a scenario file and report every problem with file:line:col (exit 3: DIR lacks an installer the build needs)", cmdValidate},
 		command{"plan", "<scenario.yaml> [--seed N]", "dry run: list every change a build would make", cmdPlan},
 		command{"build", "<scenario.yaml> [--seed N] [--apply] [--engine PATH] [--out DIR] [--debug-pass-file F] [--start] [--keep-tools] [--no-review]", "apply a scenario to this practice VM (dry run unless --apply)", cmdBuild},
 		command{"revert", "", "undo a build on this machine", cmdRevert},
@@ -135,6 +135,7 @@ func cmdValidate(args []string) int {
 	var seed seedFlag
 	fs.Var(&seed, "seed", "seed to resolve with")
 	asJSON := fs.Bool("json", false, "print diagnostics as JSON")
+	installers := fs.String("installers", "", "also check that this msi_cache directory holds every installer the build cannot do without")
 	pos := parse(fs, args)
 	if !need(pos, "scenario file") {
 		return 2
@@ -161,7 +162,26 @@ func cmdValidate(args []string) int {
 	if !*asJSON {
 		fmt.Printf("%s: OK — %d checks (seed %d), maximum score %d\n", pos[0], len(res.Checks), res.Seed, res.MaxPoints())
 	}
+	if *installers != "" {
+		if miss := missingInstallers(res, *installers); len(miss) > 0 {
+			fmt.Fprintf(os.Stderr, "%s: no installer in %s matches: %s\n", pos[0], *installers, strings.Join(miss, ", "))
+			return 3
+		}
+	}
 	return 0
+}
+
+// missingInstallers names the installers this scenario's checks need that dir does not hold. Without this
+// the build finds out inside the VM, after a clone, two boots and most of its checks.
+func missingInstallers(res *scenario.Resolved, dir string) []string {
+	var miss []string
+	for i := range res.Checks {
+		m, _ := scenario.Module(&res.Checks[i], &res.Facts)
+		if n, ok := m.(check.NeedsInstaller); ok && host.FindInstaller(dir, n.Installer()) == "" {
+			miss = append(miss, n.Installer())
+		}
+	}
+	return miss
 }
 
 func printPlan(res *scenario.Resolved) {

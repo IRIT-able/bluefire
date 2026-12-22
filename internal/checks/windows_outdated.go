@@ -43,6 +43,8 @@ func (m *progOutdated) Describe() Desc {
 		Changes: []string{"install the old " + m.name + " from msi_cache (" + m.installer + ")"}, Dedupe: "program-version:" + strings.ToLower(m.name)}
 }
 
+func (m *progOutdated) Installer() string { return m.installer }
+
 func (m *progOutdated) Inject(c *Ctx) error {
 	ok, ver, err := c.Host.Package(m.name)
 	if err != nil {

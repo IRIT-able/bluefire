@@ -310,6 +310,10 @@ function New-PveScenarioIso([string]$Scenario, [int]$Seed, [string]$Name) {
   Set-Content "$tmp\scenario.yaml" $yaml -NoNewline
   $bf = $BfExe; $scn = Join-Path $tmp 'scenario.yaml'   # native exe: no backslash paths
   & $bf validate $scn | Out-Null; if ($LASTEXITCODE) { throw "$Scenario does not validate" }
+  # A missing installer fails the build inside the VM, after a clone and two boots: find it now. No names in the
+  # message: they hint at a check. Exit 3 only (a blind tree's older bluefire has no --installers and exits 2).
+  & $bf validate $scn --seed $Seed --installers "$RepoDir/installers" 2>&1 | Out-Null
+  if ($LASTEXITCODE -eq 3) { Remove-Item $tmp -Recurse -Force; throw "$Scenario needs an old installer that is not in $RepoDir/installers (copy the installers folder from another build host; see its SOURCES.md)" }
   # The answer key stays on the image until the round ends. Save-PveAnswerKey writes it after the score.
   $pass = [guid]::NewGuid().ToString('N')
   $hostname = ('BF-' + ($Name -replace '^bf-', '' -replace '[^A-Za-z0-9-]', '')).ToUpper(); $hostname = $hostname.Substring(0, [Math]::Min(15, $hostname.Length)).TrimEnd('-')
