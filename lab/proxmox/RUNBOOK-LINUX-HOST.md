@@ -127,7 +127,7 @@ Install times: Debian 12 about 30 min; Mint 40-60 min; FreeBSD about 30 min plus
 
 ```powershell
 New-PveLinuxPracticeVm <scenario> -Seed <n> -Name bfl-<scenario>-<tag>    # one
-New-PveLinuxPracticeVms debian12-x-hard, mint21-y-hard                    # several: as many at once as the pool has room for, the rest queue
+New-PveLinuxPracticeVms <scenario>, <scenario>                            # several: as many at once as the pool has room for, the rest queue
 Watch-PveLinuxVm <name>                     # tail of the guest's build log
 Resume-PveLinuxPracticeVms <names>          # pick a build back up after the controller shell died
 & ./lab/proxmox/watch.ps1                   # live dashboard (shared with the Windows side)
@@ -236,6 +236,12 @@ The toolkit holds destructive steps behind `forensics_gate` until the questions 
 ---
 
 ## 6. The blind protocol
+
+**Only blind scenarios are built and played** (Colby, 2026-12-22), on Windows and Linux: no public easy, medium or hard
+ones. The build commands refuse any scenario whose yaml is in `scenarios/` of the checkout the scripts are loaded from,
+before anything is uploaded or cloned, so load them from the public `main` checkout and point `$RepoDir` at the blind
+tree. For an engine or build test only, add `-AllowPublic` (or `"allowPublicScenarios": true` in `pve.json`, and take it
+out again afterwards).
 
 Use it for scenarios written specifically to beat the toolkit.
 

@@ -1,7 +1,7 @@
 # Bluefire LINUX practice VMs on Ian's Proxmox cluster (pool colby-linux). PowerShell 7 on a Linux controller:
 #   . ./lab/proxmox/pvel.ps1
 #   Once per OS:  New-PveLinuxTemplate ubuntu2404   (unattended install, ~30-60 min)  then  Complete-PveLinuxTemplate ubuntu2404
-#   Build:        New-PveLinuxPracticeVms ubuntu2404-medium, debian12-hard
+#   Build:        New-PveLinuxPracticeVms <blind scenario>, <blind scenario>   (public ones are refused; -AllowPublic for engine and build tests)
 #   A round:      Start-PveLinuxRound <name> ; write config.conf from rounds/<dir>/readme.txt + audit.txt ; Invoke-PveLinuxRun <name> <config.conf>
 # Reuses pve.ps1's API layer (token, tasks, uploads, power, guest agent ping, per-VM state files, results.ndjson).
 # Every ISO this side creates is named bfl-*; bf-* ISOs belong to the Windows side and are never touched here.
@@ -363,7 +363,8 @@ printf '{"host":"%s","launch":%s,"running":%s,"failed":"%s","last":"%s","bluefir
 '@
 
 function New-PveLinuxPracticeVm {
-  param([Parameter(Mandatory)][string]$Scenario, [int]$Seed = (Get-Random -Minimum 1 -Maximum 99999), [string]$Name, [int]$TimeoutMinutes = 60)
+  param([Parameter(Mandatory)][string]$Scenario, [int]$Seed = (Get-Random -Minimum 1 -Maximum 99999), [string]$Name, [int]$TimeoutMinutes = 60, [switch]$AllowPublic)
+  Assert-PveBlindScenario $Scenario -AllowPublic:$AllowPublic
   Get-PveScenarioFile $Scenario | Out-Null
   $os = Get-PveLinuxOs $Scenario; $tpl = (Get-PveCfg).templates[$os]; if (-not $tpl) { throw "no $os template yet (New-PveLinuxTemplate $os)" }
   if (-not $Name) { $Name = "bfl-$($Scenario -replace '-(hard|medium|easy)$', '')-s$Seed" }
@@ -436,13 +437,14 @@ function Resume-PveLinuxPracticeVms([string[]]$Names, [int]$TimeoutMinutes = 60)
   $jobs | Receive-Job -Wait -AutoRemoveJob -ErrorAction Continue   # one failed build must not hide the others' results
 }
 
-function New-PveLinuxPracticeVms([string[]]$Scenarios, [int]$TimeoutMinutes = 60) {
+function New-PveLinuxPracticeVms([string[]]$Scenarios, [int]$TimeoutMinutes = 60, [switch]$AllowPublic) {
+  Assert-PveBlindScenario $Scenarios -AllowPublic:$AllowPublic   # the whole batch, before the first upload
   # Several at once, one job each, as many at a time as the pool has room for (Start-PveJobQueue: the cluster's hookscript
   # stops the newest VM over the cap); the rest start as earlier ones finish.
   $me = Join-Path $PveDir 'pvel.ps1'
   # Upload each tools CD the batch needs once, before the jobs race for it (Linux and/or FreeBSD).
   $Scenarios | ForEach-Object { Test-PveBsdOs (Get-PveLinuxOs $_) } | Sort-Object -Unique | ForEach-Object { Get-PveLinuxToolsIso -Bsd:$_ | Out-Null }
-  Start-PveJobQueue $Scenarios { $s = $args[0]; Start-Job -Name $s { . $using:me; $RepoDir = $using:RepoDir; $BfExe = $using:BfExe; New-PveLinuxPracticeVm $using:s -TimeoutMinutes $using:TimeoutMinutes } }
+  Start-PveJobQueue $Scenarios { $s = $args[0]; Start-Job -Name $s { . $using:me; $RepoDir = $using:RepoDir; $BfExe = $using:BfExe; New-PveLinuxPracticeVm $using:s -TimeoutMinutes $using:TimeoutMinutes -AllowPublic:$using:AllowPublic } }
 }
 
 function Watch-PveLinuxVm([string]$Name, [int]$Lines = 15) {

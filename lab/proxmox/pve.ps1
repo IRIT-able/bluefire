@@ -1,7 +1,7 @@
 ﻿# Bluefire practice VMs on Ian's Proxmox cluster: lab/local (VMware) ported to the Proxmox API.  PowerShell 7:
 #   . .\lab\proxmox\pve.ps1
 #   Once:     env PVE_HOST, PVE_TOKEN_ID, PVE_TOKEN_SECRET; lab\proxmox\pve.json (Get-PveInfo shows the cluster); New-PveTemplate ws2022 ; New-PveTemplate win11 ; Complete-PveTemplate <os>
-#   Build:    New-PvePracticeVms windows11-tax-hard, windows11-shelter-hard, winserver2022-files-hard, winserver2022-web-hard
+#   Build:    New-PvePracticeVms <blind scenario>, <blind scenario>   (public ones are refused; -AllowPublic for engine and build tests)
 #   A round:  Start-PveRound <name>   (README + forensics report land in lab\proxmox\rounds\...)
 #             write the config from those two files, then  Invoke-PveRun <name> <config.psd1>   (score -> results.ndjson)
 #requires -Version 7
@@ -331,8 +331,20 @@ $log = if (Test-Path C:\Windows\Temp\bf-build.log) { Get-Content C:\Windows\Temp
 
 $BuildProbe = $BuildProbe.Replace('__CHECKLINE__', $PveCheckLine.Replace("'", "''"))
 
+# Only blind scenarios are built and played (Colby, 2026-12-22): one whose yaml is in the public repo is refused before
+# anything is uploaded or cloned. Public = in scenarios/ of the checkout these scripts were loaded from, which the
+# runbooks keep on the public main; $RepoDir may point at a blind tree, and that tree carries the public ones too.
+# -AllowPublic, or "allowPublicScenarios": true in pve.json, turns the check off for engine and build tests.
+$PvePublicDir = Join-Path (Split-Path (Split-Path $PveDir)) 'scenarios'
+function Assert-PveBlindScenario([string[]]$Scenarios, [switch]$AllowPublic) {
+  if ($AllowPublic -or (Get-PveCfg).allowPublicScenarios -eq $true) { return }
+  $pub = @($Scenarios | Where-Object { Test-Path -LiteralPath (Join-Path $PvePublicDir "$_.yaml") })
+  if ($pub) { throw "public scenario, not built: $($pub -join ', '). Only blind scenarios are built and played. For an engine or build test add -AllowPublic (or allowPublicScenarios: true in pve.json). If this is a blind scenario, load the scripts from the public main checkout and point `$RepoDir at the blind tree (public list: $PvePublicDir)." }
+}
+
 function New-PvePracticeVm {
-  param([Parameter(Mandatory)][string]$Scenario, [int]$Seed = (Get-Random -Minimum 1 -Maximum 99999), [string]$Name, [int]$TimeoutMinutes = 90)
+  param([Parameter(Mandatory)][string]$Scenario, [int]$Seed = (Get-Random -Minimum 1 -Maximum 99999), [string]$Name, [int]$TimeoutMinutes = 90, [switch]$AllowPublic)
+  Assert-PveBlindScenario $Scenario -AllowPublic:$AllowPublic
   $src = "$RepoDir\scenarios\$Scenario.yaml"; if (-not (Test-Path $src)) { throw "no scenario $src" }
   if (-not $Name) { $Name = "bf-$($Scenario -replace '^(windows\d+|winserver\d+)-','' -replace '-(hard|medium|easy)$','')-s$Seed" }
   $yaml = Get-Content $src -Raw
@@ -470,12 +482,13 @@ function Resume-PvePracticeVms([string[]]$Names, [int]$TimeoutMinutes = 90) {
   $jobs | Receive-Job -Wait -AutoRemoveJob -ErrorAction Continue   # one failed build must not hide the others' results
 }
 
-function New-PvePracticeVms([string[]]$Scenarios, [int]$TimeoutMinutes = 90) {
+function New-PvePracticeVms([string[]]$Scenarios, [int]$TimeoutMinutes = 90, [switch]$AllowPublic) {
+  Assert-PveBlindScenario $Scenarios -AllowPublic:$AllowPublic   # the whole batch, before the first upload
   # Build several at once, one PowerShell job each, as many at a time as the pool has room for (Start-PveJobQueue); the
   # rest start as room frees up.
   $me = Join-Path $PveDir 'pve.ps1'
   Get-PveToolsIso | Out-Null   # upload the tools CD once, before the jobs race for it
-  Start-PveJobQueue $Scenarios { $s = $args[0]; Start-Job -Name $s { . $using:me; $RepoDir = $using:RepoDir; $BfExe = $using:BfExe; New-PvePracticeVm $using:s -TimeoutMinutes $using:TimeoutMinutes } }
+  Start-PveJobQueue $Scenarios { $s = $args[0]; Start-Job -Name $s { . $using:me; $RepoDir = $using:RepoDir; $BfExe = $using:BfExe; New-PvePracticeVm $using:s -TimeoutMinutes $using:TimeoutMinutes -AllowPublic:$using:AllowPublic } }
 }
 
 function Watch-PveVm([string]$Name, [int]$Lines = 15) {
