@@ -53,6 +53,19 @@ func TestWorkerMatchesOwnProcess(t *testing.T) {
 		{"null", `$null`, false, ""},
 		{"bool", `$true`, false, ""},
 		{"array of objects", `[pscustomobject]@{A=1;B='two'}, [pscustomobject]@{A=3;B='four'}`, false, ""},
+		// CDXML cmdlets read the global $ErrorActionPreference: their errors must still stop the script.
+		{"cdxml error", `$x = @(Get-ScheduledTask -TaskName bf-no-such-task-xyz); "continued $($x.Count)"`, true, "bf-no-such-task-xyz"},
+		{"cdxml caught", `try { Get-ScheduledTask -TaskName bf-no-such-task-xyz } catch { 'caught' }`, false, ""},
+		{"cdxml silent", `@(Get-ScheduledTask -TaskName bf-no-such-task-xyz -ErrorAction SilentlyContinue).Count`, false, ""},
+		// A native command that reads stdin gets EOF, as it did with its own powershell.exe.
+		{"prompt", `cmd.exe /c "set /p x=& echo got"`, false, ""},
+		{"stdin reader", `findstr.exe zzz | Out-Null; 'next'`, false, ""},
+		// Top-level flow control.
+		{"return", `'a'; return; 'b'`, false, ""},
+		{"break", `'a'; break; 'b'`, false, ""},
+		{"continue", `'a'; continue; 'b'`, false, ""},
+		{"continue in pipeline", `1..3 | ForEach-Object { if ($_ -eq 2) { continue }; "n$_" }; 'end'`, false, ""},
+		{"loop break", `foreach ($i in 1..5) { if ($i -eq 3) { break }; $i }; 'end'`, false, ""},
 	}
 	for _, c := range cases {
 		a, aerr := spawn.runPS(c.script)

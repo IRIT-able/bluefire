@@ -197,6 +197,11 @@ func Apply(res *scenario.Resolved, h host.Host, o Options) (_ *Result, err error
 	}
 	h.Remove(journal)
 	if !o.KeepTools {
+		// The worker logs its exit (event 403, with its whole command line) in the PowerShell log:
+		// end it before cleanup clears that log. Cleanup's own scripts start their own processes.
+		if w, ok := h.(interface{ StopWorker() }); ok {
+			w.StopWorker()
+		}
 		logf(&o, "== cleanup")
 		progress("cleanup", len(res.Checks))
 		cleanup(h, &o)

@@ -15,8 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf16"
+
+	"golang.org/x/sys/windows"
 )
 
 // A build runs a few hundred PowerShell scripts (every policy, account and service change, and the read
@@ -34,37 +37,53 @@ const psWorkerRecycle = 250
 // powershell.exe, as before. A false match ("exit" in a message) only costs one start.
 var psNeedsOwnProcess = regexp.MustCompile(`(?i)\bexit\b|SetShouldExit|Stop-Process`)
 
-// The worker loop. A request is one line: "<nonce> <base64 UTF-8 script>". The reply is one line:
-// "BF-PSW <nonce> <ok 0|1> <base64 output>", in the console output encoding (the bytes -Command wrote). Output is everything the script writes to the
-// pipeline and the warning, verbose, debug and information (Write-Host) streams, rendered as
-// Out-String renders it, as -Command rendered it to stdout. Error records go to stderr, as with
-// -Command; a native command's stderr goes there directly. The appended `$?` gives -Command's exit
-// rule: the script fails when its last statement failed.
+// The worker loop. Requests arrive on their own pipe (handle in BF_PSW_IN), not stdin: stdin stays NUL as
+// it was for each powershell.exe, so a native command that prompts (gpupdate's Y/N) reads EOF at once
+// instead of swallowing the next request. A request is one line: "<nonce> <base64 UTF-8 script>". The
+// reply is one stdout line: "BF-PSW <nonce> <ok 0|1> <base64 output>", in the console output encoding
+// (the bytes -Command wrote). Output is everything the script writes to the pipeline and the warning,
+// verbose, debug and information (Write-Host) streams, rendered as Out-String renders it, then the
+// terminating error if there was one, as -Command printed them. A native command's stderr goes to
+// stderr directly, as before.
+//
+// -Command ran the script in the global scope. Here it runs in a child scope with the global
+// preferences set for its duration: CDXML cmdlets (ScheduledTasks, Defender, DnsServer, NetTCPIP) read
+// $ErrorActionPreference from the global scope, not the caller's. The appended `$?` gives -Command's
+// exit rule (the script fails when its last statement failed); a top-level return skips it and counts as
+// success, and the one-pass foreach catches a break or continue outside any loop of the script's own.
 const psWorkerLoop = `
 $ErrorActionPreference = 'Continue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
-$rd = New-Object System.IO.StreamReader ([Console]::OpenStandardInput()), $utf8
+$bfInH = New-Object Microsoft.Win32.SafeHandles.SafeFileHandle ([IntPtr][long]$env:BF_PSW_IN), $true
+$rd = New-Object System.IO.StreamReader (New-Object System.IO.FileStream $bfInH, ([System.IO.FileAccess]::Read)), $utf8
 $wr = New-Object System.IO.StreamWriter ([Console]::OpenStandardOutput()), $utf8
 $bfHome = (Get-Location).ProviderPath
 while ($null -ne ($bfLine = $rd.ReadLine())) {
   $bfReq = $bfLine.Split(' ')
   $bfOut = New-Object System.Collections.Generic.List[object]
-  $global:__bfOK = $false
+  $bfErr = ''
+  $global:__bfOK = $true
+  $bfEAP, $bfPP = $global:ErrorActionPreference, $global:ProgressPreference
   try {
     $bfSrc = $utf8.GetString([Convert]::FromBase64String($bfReq[1]))
-    $bfSb = [scriptblock]::Create('$ErrorActionPreference=''Stop''; $ProgressPreference=''SilentlyContinue''; ' + $bfSrc + [Environment]::NewLine + '$global:__bfOK = $?')
-    & $bfSb 3>&1 4>&1 5>&1 6>&1 | ForEach-Object {
-      if ($_ -is [System.Management.Automation.WarningRecord]) { $bfOut.Add('WARNING: ' + $_.Message) }
-      elseif ($_ -is [System.Management.Automation.VerboseRecord]) { $bfOut.Add('VERBOSE: ' + $_.Message) }
-      elseif ($_ -is [System.Management.Automation.DebugRecord]) { $bfOut.Add('DEBUG: ' + $_.Message) }
-      elseif ($_ -is [System.Management.Automation.InformationRecord]) { $bfOut.Add("$($_.MessageData)") }
-      else { $bfOut.Add($_) }
+    $bfSb = [scriptblock]::Create($bfSrc + [Environment]::NewLine + '$global:__bfOK = $?')
+    $global:ErrorActionPreference, $global:ProgressPreference = 'Stop', 'SilentlyContinue'
+    foreach ($bfOnce in 1) {
+      & $bfSb 3>&1 4>&1 5>&1 6>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.WarningRecord]) { $bfOut.Add('WARNING: ' + $_.Message) }
+        elseif ($_ -is [System.Management.Automation.VerboseRecord]) { $bfOut.Add('VERBOSE: ' + $_.Message) }
+        elseif ($_ -is [System.Management.Automation.DebugRecord]) { $bfOut.Add('DEBUG: ' + $_.Message) }
+        elseif ($_ -is [System.Management.Automation.InformationRecord]) { $bfOut.Add("$($_.MessageData)") }
+        else { $bfOut.Add($_) }
+      }
     }
   } catch {
     $global:__bfOK = $false
-    [Console]::Error.WriteLine(($_ | Out-String))
+    $bfErr = try { $_ | Out-String } catch { "$_" }
+  } finally {
+    $global:ErrorActionPreference, $global:ProgressPreference = $bfEAP, $bfPP
   }
-  $bfText = try { $bfOut | Out-String } catch { "output could not be rendered: $_" }
+  $bfText = try { ($bfOut | Out-String) + $bfErr } catch { "output could not be rendered: $_" }
   try { Set-Location -LiteralPath $bfHome } catch { }
   [Console]::Error.Flush()
   $wr.WriteLine('BF-PSW ' + $bfReq[0] + ' ' + [int][bool]$global:__bfOK + ' ' + [Convert]::ToBase64String([Console]::OutputEncoding.GetBytes($bfText)))
@@ -74,7 +93,7 @@ while ($null -ne ($bfLine = $rd.ReadLine())) {
 
 type psWorker struct {
 	cmd    *exec.Cmd
-	in     io.WriteCloser
+	in     *os.File // write end of the request pipe
 	out    *bufio.Reader
 	errMu  sync.Mutex
 	errBuf bytes.Buffer // stderr since the last request
@@ -93,11 +112,21 @@ func encodePS(s string) string {
 
 func startPSWorker() (*psWorker, error) {
 	p := &psWorker{}
-	p.cmd = exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePS(psWorkerLoop))
-	var err error
-	if p.in, err = p.cmd.StdinPipe(); err != nil {
+	r, wpipe, err := os.Pipe()
+	if err != nil {
 		return nil, err
 	}
+	defer r.Close() // the worker holds its own copy
+	p.in = wpipe
+	p.cmd = exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePS(psWorkerLoop))
+	p.cmd.Env = append(os.Environ(), "BF_PSW_IN="+strconv.FormatUint(uint64(r.Fd()), 10))
+	// AdditionalInheritedHandles wants handles already marked inheritable; only this process gets it (the
+	// handle list), and the child sees the same value.
+	if err := windows.SetHandleInformation(windows.Handle(r.Fd()), windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+		wpipe.Close()
+		return nil, err
+	}
+	p.cmd.SysProcAttr = &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(r.Fd())}}
 	o, err := p.cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -108,6 +137,7 @@ func startPSWorker() (*psWorker, error) {
 	}
 	p.out = bufio.NewReaderSize(o, 1<<16)
 	if err := p.cmd.Start(); err != nil {
+		wpipe.Close()
 		return nil, err
 	}
 	go func() {
@@ -168,9 +198,21 @@ func (p *psWorker) run(script string, limit time.Duration) (out string, ok bool,
 	p.n++
 	p.takeStderr()
 	nonce := strconv.FormatInt(time.Now().UnixNano(), 36)
-	if _, err := io.WriteString(p.in, nonce+" "+base64.StdEncoding.EncodeToString([]byte(script))+"\n"); err != nil {
+	// A write the worker never reads (hung at start, script bigger than the pipe buffer) must time out too.
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(p.in, nonce+" "+base64.StdEncoding.EncodeToString([]byte(script))+"\n")
+		wrote <- err
+	}()
+	select {
+	case err := <-wrote:
+		if err != nil {
+			p.kill()
+			return "", false, errWorkerLost
+		}
+	case <-time.After(limit):
 		p.kill()
-		return "", false, errWorkerLost
+		return "", false, fmt.Errorf("powershell.exe timed out after %s", limit)
 	}
 	type reply struct {
 		line string
@@ -210,9 +252,18 @@ func (p *psWorker) run(script string, limit time.Duration) (out string, ok bool,
 			return "", false, fmt.Errorf("powershell worker: bad reply: %v", derr)
 		}
 		ok = f[2] == "1"
-		stderr := p.takeStderr()
-		if !ok && stderr == "" {
-			time.Sleep(50 * time.Millisecond) // a native child's last stderr bytes can trail the reply
+		var stderr string
+		if !ok { // a native command's stderr (the cause of a failed last statement) can trail the reply
+			for i := 0; i < 10; i++ {
+				time.Sleep(20 * time.Millisecond)
+				p.errMu.Lock()
+				n := p.errBuf.Len()
+				p.errMu.Unlock()
+				if n > 0 && i >= 1 {
+					time.Sleep(20 * time.Millisecond)
+					break
+				}
+			}
 			stderr = p.takeStderr()
 		}
 		out = r.pre + string(b)
