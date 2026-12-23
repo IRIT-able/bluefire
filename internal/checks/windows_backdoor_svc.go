@@ -91,7 +91,11 @@ func (m *ifeoBackdoor) Inject(c *Ctx) error {
 	return c.Host.RegSet(m.key(), "Debugger", "REG_SZ", m.script())
 }
 func (m *ifeoBackdoor) Check(c *Ctx) (check.State, string) {
-	if v, ok, _ := c.Host.RegGet(m.key(), "Debugger"); ok {
+	v, ok, err := c.Host.RegGet(m.key(), "Debugger")
+	if err != nil {
+		return check.Unknown, err.Error()
+	}
+	if ok {
 		return check.Fail, m.exe + " Debugger = " + v
 	}
 	return check.Pass, m.exe + " has no Debugger value"

@@ -823,12 +823,17 @@ func (w *Windows) PolicyGet(domain, key string) (string, error) {
 		}
 		return "", fmt.Errorf("bits job %s: %w", key, ErrNotExist)
 	case "share":
-		if v, ok, _ := w.RegGet(`HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Shares`, key); ok {
-			return v, nil
+		v, ok, err := w.RegGet(`HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Shares`, key)
+		if err != nil || ok {
+			return v, err
 		}
 		return "", fmt.Errorf("share %s: %w", key, ErrNotExist)
 	case "task":
-		if _, code, err := w.Run("schtasks.exe", "/query", "/tn", key); err == nil && code == 0 {
+		_, code, err := w.Run("schtasks.exe", "/query", "/tn", key)
+		if err != nil {
+			return "", err // timed out: not ErrNotExist, a failed read must not score
+		}
+		if code == 0 {
 			return "1", nil
 		}
 		return "", fmt.Errorf("task %s: %w", key, ErrNotExist)
@@ -847,7 +852,10 @@ func (w *Windows) PolicyGet(domain, key string) (string, error) {
 		return "", fmt.Errorf("nothing listens on %s: %w", key, ErrNotExist)
 	case "acl":
 		out, code, err := w.Run("icacls.exe", key)
-		if err != nil || code != 0 {
+		if err != nil {
+			return "", err
+		}
+		if code != 0 {
 			return "", fmt.Errorf("%s: %w", key, ErrNotExist)
 		}
 		if IcaclsGrantsEveryone(out) {

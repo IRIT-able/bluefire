@@ -123,7 +123,10 @@ func (m *svcCheck) Inject(c *Ctx) error {
 }
 
 func (m *svcCheck) Check(c *Ctx) (check.State, string) {
-	unit, s := findSvc(c.Host, m.def)
+	unit, s, err := readSvc(c.Host, m.def)
+	if err != nil {
+		return check.Unknown, unit + ": " + err.Error()
+	}
 	desc := ev("%s: exists=%v startup=%s running=%v", unit, s.Exists, s.Startup, s.Active)
 	if m.required {
 		if s.Exists && s.Active && s.Startup == host.Auto {

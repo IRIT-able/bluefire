@@ -107,7 +107,11 @@ func (m *rogueRoot) Check(c *Ctx) (check.State, string) {
 	if t == "" {
 		return check.Unknown, "the certificate's thumbprint was not recorded at build time"
 	}
-	if _, ok, _ := c.Host.RegGet(rootStore+t, "Blob"); ok {
+	_, ok, err := c.Host.RegGet(rootStore+t, "Blob")
+	if err != nil {
+		return check.Unknown, err.Error()
+	}
+	if ok {
 		return check.Fail, "\"" + m.cn + "\" (" + t + ") is still a trusted root"
 	}
 	return check.Pass, "\"" + m.cn + "\" is no longer a trusted root"

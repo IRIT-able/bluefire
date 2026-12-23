@@ -568,7 +568,7 @@ func (m *mysqlAccount) Check(c *Ctx) (check.State, string) {
 	_, _, _, _, count := m.spec()
 	n, err := sql(c.Host, count)
 	if err != nil {
-		if _, s := findSvc(c.Host, lookupSvc("linux", "mysql", "")); !s.Exists {
+		if _, s, serr := readSvc(c.Host, lookupSvc("linux", "mysql", "")); serr == nil && !s.Exists {
 			return check.Pass, "the database server was removed"
 		}
 		return check.Unknown, "could not query the database: " + err.Error()

@@ -139,12 +139,24 @@ func lookupSvc(os, name, pkgOverride string) svcDef {
 
 // findSvc returns the first candidate unit that exists on the host.
 func findSvc(h host.Host, d svcDef) (string, host.Service) {
+	u, s, _ := readSvc(h, d)
+	return u, s
+}
+
+// readSvc is findSvc for a check: err is set when no unit was found but one could not be read, so the service
+// may well exist.
+func readSvc(h host.Host, d svcDef) (string, host.Service, error) {
+	var failed error
 	for _, u := range d.units {
-		if s, err := h.Service(u); err == nil && s.Exists {
-			return u, s
+		s, err := h.Service(u)
+		if err == nil && s.Exists {
+			return u, s, nil
+		}
+		if err != nil {
+			failed = err
 		}
 	}
-	return d.units[0], host.Service{}
+	return d.units[0], host.Service{}, failed
 }
 
 // pkgName maps a friendly package name to the distro's package.

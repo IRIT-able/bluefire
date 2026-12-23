@@ -174,6 +174,9 @@ func (m *hiddenRoot) Inject(c *Ctx) error {
 	return c.Host.SetPassword(m.user, "bk"+c.Rand.Hex(6), c.Rand.From("abcdefghijklmnop", 8))
 }
 func (m *hiddenRoot) Check(c *Ctx) (check.State, string) {
+	if st, e, bad := hostErr(c); bad {
+		return st, e
+	}
 	u, ok := host.FindUser(c.Host, m.user)
 	if !ok {
 		return check.Pass, ev("account %s no longer exists", m.user)
@@ -204,6 +207,9 @@ func (m *systemShell) Inject(c *Ctx) error {
 	return c.Host.UserMod(m.user, host.UserChange{Shell: host.Str(m.shell)})
 }
 func (m *systemShell) Check(c *Ctx) (check.State, string) {
+	if st, e, bad := hostErr(c); bad {
+		return st, e
+	}
 	u, ok := host.FindUser(c.Host, m.user)
 	if !ok {
 		return check.Pass, ev("account %s was removed", m.user)
@@ -245,6 +251,9 @@ func (m *weakPass) Inject(c *Ctx) error {
 	return c.Host.SetPassword(m.user, m.weak, c.Rand.From("abcdefghijklmnopqrstuvwxyz", 12))
 }
 func (m *weakPass) Check(c *Ctx) (check.State, string) {
+	if st, e, bad := hostErr(c); bad {
+		return st, e
+	}
 	u, ok := host.FindUser(c.Host, m.user)
 	if !ok {
 		return check.Fail, ev("user %s was deleted instead of being given a strong password", m.user)
@@ -304,6 +313,9 @@ func (m *taskGroup) Inject(c *Ctx) error {
 	return nil
 }
 func (m *taskGroup) Check(c *Ctx) (check.State, string) {
+	if st, e, bad := hostErr(c); bad {
+		return st, e
+	}
 	if _, ok := host.FindGroup(c.Host, m.group); !ok {
 		return check.Fail, ev("group %s does not exist", m.group)
 	}
@@ -354,6 +366,9 @@ func (m *taskUser) Inject(c *Ctx) error {
 	return nil
 }
 func (m *taskUser) Check(c *Ctx) (check.State, string) {
+	if st, e, bad := hostErr(c); bad {
+		return st, e
+	}
 	if _, ok := host.FindUser(c.Host, m.user); !ok {
 		return check.Fail, ev("account %s does not exist", m.user)
 	}
@@ -394,6 +409,9 @@ func (m *taskExpire) Inject(c *Ctx) error {
 	return nil
 }
 func (m *taskExpire) Check(c *Ctx) (check.State, string) {
+	if st, e, bad := hostErr(c); bad {
+		return st, e
+	}
 	u, ok := host.FindUser(c.Host, m.user)
 	if !ok {
 		return check.Fail, ev("user %s does not exist", m.user)
@@ -428,6 +446,9 @@ func (m *winGuest) Inject(c *Ctx) error {
 	return c.Host.UserMod("Guest", host.UserChange{Disabled: host.Bool(false)})
 }
 func (m *winGuest) Check(c *Ctx) (check.State, string) {
+	if st, e, bad := hostErr(c); bad {
+		return st, e
+	}
 	u, ok := host.FindUser(c.Host, "Guest")
 	if !ok || u.Disabled {
 		return check.Pass, "the Guest account is disabled"

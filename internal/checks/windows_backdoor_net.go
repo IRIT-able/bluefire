@@ -25,13 +25,15 @@ type renamedTool struct{ name, via string }
 
 func (m *renamedTool) path() string { return sys32 + m.name }
 func (m *renamedTool) key() string  { return strings.TrimSuffix(m.name, ".exe") }
-func (m *renamedTool) launcher(h host.Host) (string, bool) {
+func (m *renamedTool) launcher(h host.Host) (string, bool, error) {
 	if m.via == "task" {
 		v, err := h.PolicyGet("task", m.key())
-		return v, err == nil
+		if errors.Is(err, host.ErrNotExist) {
+			return "", false, nil
+		}
+		return v, err == nil, err
 	}
-	v, ok, _ := h.RegGet(runKeyPath, m.key())
-	return v, ok
+	return h.RegGet(runKeyPath, m.key())
 }
 func (m *renamedTool) Describe() Desc {
 	how := "HKLM Run value " + m.key()
@@ -45,7 +47,7 @@ func (m *renamedTool) Describe() Desc {
 		Inert: "The executable is a ~3.5 KB program whose only action is ExitProcess(0) (source: internal/checks/assets/noop.exe.c). It is unsigned and carries no company name."}
 }
 func (m *renamedTool) Inject(c *Ctx) error {
-	if _, ok := m.launcher(c.Host); ok {
+	if _, ok, _ := m.launcher(c.Host); ok {
 		return ev2("launcher %s already exists", m.key())
 	}
 	if err := plantFile(c, "f", m.path(), noopEXE, 0o755, ""); err != nil {
@@ -62,11 +64,15 @@ func (m *renamedTool) Check(c *Ctx) (check.State, string) {
 	if host.Exists(c.Host, m.path()) {
 		left = append(left, m.path()+" exists")
 	}
-	if _, ok := m.launcher(c.Host); ok {
+	_, ok, err := m.launcher(c.Host)
+	if ok {
 		left = append(left, m.via+" launcher "+m.key()+" exists")
 	}
 	if len(left) > 0 {
 		return check.Fail, strings.Join(left, "; ")
+	}
+	if err != nil {
+		return check.Unknown, err.Error()
 	}
 	return check.Pass, m.path() + " and its launcher are gone"
 }
@@ -75,7 +81,7 @@ func (m *renamedTool) Revert(c *Ctx) error {
 		return nil
 	}
 	if m.via == "task" {
-		if _, ok := m.launcher(c.Host); ok {
+		if _, ok, _ := m.launcher(c.Host); ok {
 			if err := c.Host.PolicySet("task", m.key(), ""); err != nil {
 				return err
 			}
@@ -128,6 +134,8 @@ func (m *psListener) Check(c *Ctx) (check.State, string) {
 	var left []string
 	if _, err := c.Host.PolicyGet("task", m.name); err == nil {
 		left = append(left, "task "+m.name+" exists")
+	} else if !errors.Is(err, host.ErrNotExist) {
+		return check.Unknown, err.Error()
 	}
 	pid, err := c.Host.PolicyGet("listen", m.port)
 	switch {

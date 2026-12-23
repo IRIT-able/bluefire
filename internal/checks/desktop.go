@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"errors"
 	"strings"
 
 	"bluefire/internal/check"
@@ -78,6 +79,9 @@ func (m *dconfCheck) Inject(c *Ctx) error {
 }
 func (m *dconfCheck) Check(c *Ctx) (check.State, string) {
 	v, err := c.Host.PolicyGet("dconf:"+m.user, m.key)
+	if err != nil && !errors.Is(err, host.ErrNotExist) {
+		return check.Unknown, err.Error() // could not read the setting: not proof it is at its default
+	}
 	if err != nil || v == "" {
 		if m.def == "" {
 			return check.Fail, m.key + " is not set"

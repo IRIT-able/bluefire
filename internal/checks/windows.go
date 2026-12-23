@@ -113,8 +113,12 @@ func (m *thingModule) Inject(c *Ctx) error {
 	return c.Host.PolicySet(m.domain, m.key, m.value)
 }
 func (m *thingModule) Check(c *Ctx) (check.State, string) {
-	if _, err := c.Host.PolicyGet(m.domain, m.key); err == nil {
+	_, err := c.Host.PolicyGet(m.domain, m.key)
+	if err == nil {
 		return check.Fail, m.domain + " " + m.key + " is still present"
+	}
+	if !errors.Is(err, host.ErrNotExist) {
+		return check.Unknown, err.Error() // could not look: not proof it is gone
 	}
 	return check.Pass, m.domain + " " + m.key + " is gone"
 }
@@ -446,7 +450,11 @@ func (m *runKey) Inject(c *Ctx) error {
 	return c.Host.RegSet(runKeyPath, m.name, "REG_SZ", m.script())
 }
 func (m *runKey) Check(c *Ctx) (check.State, string) {
-	if v, ok, _ := c.Host.RegGet(runKeyPath, m.name); ok {
+	v, ok, err := c.Host.RegGet(runKeyPath, m.name)
+	if err != nil {
+		return check.Unknown, err.Error()
+	}
+	if ok {
 		return check.Fail, "Run value " + m.name + " = " + v
 	}
 	return check.Pass, "Run value " + m.name + " is gone"
