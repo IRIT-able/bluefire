@@ -30,6 +30,7 @@ parse-scripts|linux|every shell, Python and PowerShell script parses
 shellcheck|linux|ShellCheck errors
 pipeline-rounds|linux|made-up Windows, Linux and FreeBSD rounds through pve.ps1 and pvel.ps1: rows, toolkit version, overlay, deep audit, coverage, misses
 pipeline-audit-tool|linux|lab/proxmox/tools/audit.py on made-up audits
+pipeline-bf|linux|the bf command on a made-up controller: a whole round, every rule and ways around it, publishing, ssh, and the real pve.ps1 / pvel.ps1 behind it
 pipeline-backup|linux|lab/proxmox/tools/backup/collect.sh on a made-up home folder: what is copied and what must not be
 target-ubuntu2204|linux|every Linux check, then build, 0 points, fix script, full marks, penalty, in a systemd container
 target-ubuntu2404|linux|the same on Ubuntu 24.04
@@ -71,7 +72,7 @@ p_generated_files() { need go || return; local -; set -o pipefail   # line endin
 p_fuzz() { need go || return; go test ./internal/scenario -run '^$' -fuzz FuzzLoad -fuzztime 30s; }
 p_parse_scripts() { need python3 pwsh || return
   local f bad=0 n=0; while IFS= read -r f; do n=$((n+1)); bash -n "$f" || bad=1; done < <(sources | grep -v '^vendor/' | grep '\.sh$')
-  while IFS= read -r f; do n=$((n+1)); python3 -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf-8").read(),sys.argv[1])' "$f" || bad=1; done < <(sources | grep -v '^vendor/' | grep '\.py$')
+  while IFS= read -r f; do n=$((n+1)); python3 -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf-8").read(),sys.argv[1])' "$f" || bad=1; done < <(sources | grep -v '^vendor/' | grep -E '\.py$|^lab/proxmox/bf$')
   sources | grep -E '\.(ps1|psd1)$' >"$T/ps"; n=$((n + $(wc -l <"$T/ps")))
   LIST_FILE="$T/ps" pwsh -NoProfile -Command '$b = 0; foreach ($f in Get-Content $env:LIST_FILE) { $e = $null; [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$e); foreach ($x in $e) { "${f}:$($x.Extent.StartLineNumber): $($x.Message)"; $b = 1 } }; exit $b' || bad=1
   count "$n files"; return $bad; }
@@ -79,6 +80,8 @@ p_shellcheck() { need shellcheck || return; local -a s; mapfile -t s < <(sources
   printf '%s\0' "${s[@]}" | xargs -0 -P 2 -n 6 shellcheck -S error -e SC1087; }
 p_pipeline_rounds() { need pwsh python3 git || return; pwsh -NoProfile -File lab/proxmox/tests/round-records.ps1 >"$T/out" 2>&1; local rc=$?; cat "$T/out"; count "$(tail -n 1 "$T/out")"; return $rc; }
 p_pipeline_audit_tool() { need python3 || return; python3 lab/proxmox/tests/audit-tool.py >"$T/out" 2>&1; local rc=$?; cat "$T/out"; count "$(grep -oE '^Ran [0-9]+ tests' "$T/out" | tr -dc 0-9) tests"; return $rc; }
+p_pipeline_bf() { need python3 git bash || return; python3 -W ignore lab/proxmox/tests/bf-command.py -v >"$T/out" 2>&1; local rc=$?; cat "$T/out"; count "$(grep -oE '^Ran [0-9]+ tests' "$T/out" | tr -dc 0-9) tests"
+  sed -nE "s/^(.*) \.\.\. skipped '(.*)'$/\1: \2/p" "$T/out" >"$T/inner"; return $rc; }
 p_pipeline_backup() { need git || return; bash lab/proxmox/tests/backup-collect.sh >"$T/out" 2>&1; local rc=$?; cat "$T/out"; count "$(tail -n 1 "$T/out")"; return $rc; }
 target() { engine || return; need go || return   # base scenario critical-service
   [[ -x $T/bin/bluefire ]] || GOOS=linux GOARCH=amd64 go build -trimpath -o "$T/bin/" ./cmd/bluefire ./cmd/bluefire-engine || return 1
