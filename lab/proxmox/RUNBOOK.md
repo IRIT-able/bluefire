@@ -90,7 +90,7 @@ Never type values into chat, a doc, a commit or a log.
 | `PVE_HOST` | cluster address (host name or IP; the scripts add `https://` and the API port) |
 | `PVE_TOKEN_ID` | API token id in the form `user@realm!name` |
 | `PVE_TOKEN_SECRET` | the token's secret |
-| `BF_CPREPO` | Windows pool (`pve.ps1`): path of the local `cp-linux-hardening` checkout. Only its commit id is recorded in `results.ndjson`. Default: a fixed folder on Windows hosts, `~/cp-linux-hardening` elsewhere |
+| `BF_CPREPO` | Windows pool (`pve.ps1`): path of the local `cp-linux-hardening` checkout. Its commit id is recorded only when the guest cannot say which commit it downloaded. Default: a fixed folder on Windows hosts, `~/cp-linux-hardening` elsewhere |
 | `BF_CPZIP` | Windows pool: the GitHub branch zip the guest downloads and plays (default: `https://github.com/IRIT-able/cp-linux-hardening/archive/refs/heads/main.zip`; main holds the Windows scripts since the windows branch was merged into it). Point it at another pushed branch to test unmerged fixes. The unpacked folder name is derived from the URL |
 | `BFL_CPREPO` | Linux pool (`pvel.ps1`): path of the local toolkit checkout (default `~/cp-linux-hardening`) |
 | `BFL_CPBRANCH` | optional: a branch of that checkout to copy into Linux/FreeBSD guests instead of downloading `main` |
@@ -126,8 +126,8 @@ Get-PveVms                     # practice VMs this host knows about
 ### 3.4 Toolkit source for the rounds
 
 - **Windows pool:** the guest downloads the toolkit from the branch zip in `BF_CPZIP` (default: IRIT-able
-  `main`). It must be a pushed branch; the host's local checkout (`BF_CPREPO`) only supplies
-  the commit id for the log. Pull and push before a round, or use the overlay tools. `$CpDir` (the unpacked folder) is
+  `main`). It must be a pushed branch. The round reads the commit id from the zip the guest got; the host's local
+  checkout (`BF_CPREPO`) only fills in when the guest cannot be asked. Pull and push before a round, or use the overlay tools. `$CpDir` (the unpacked folder) is
   derived from the URL; it assumes the Windows scripts are in the branch's `windows/` folder.
 - **Linux pool:** the guest downloads `IRIT-able/cp-linux-hardening` `main` (the URL is fixed in `pvel.ps1`) unless
   `cpBranch` is set in `pve.json` (or `BFL_CPBRANCH`): then that branch of the `BFL_CPREPO` checkout is copied in through
@@ -239,14 +239,38 @@ merges them by hand). Fields:
 | `timings` | `[t]` lines from the toolkit's run log: seconds per module (find slow modules) |
 | `misses` | rows of the debug view not fully earned, with the check id, state and points |
 | `errors` | Linux: count of `[ERROR]` lines in the run log (Windows: `cp-errors.txt` in the round folder) |
-| `scriptsCommit` | short hash of the toolkit commit played |
+| `scriptsCommit` | short id of the toolkit commit played, read from the archive the guest unpacked (`branch@commit` for a copied branch) |
+| `toolkitCommit`, `toolkitHash`, `toolkitSource` | the full commit id, a SHA-256 over every toolkit file as it was right before paste 2, and where it came from (URL or `branch <name>`). `toolkitCommit` is null when the guest could not be asked: then `scriptsCommit` is only the host's guess |
+| `overlay`, `overlayFiles` | true when a toolkit file was changed or added between the download and paste 2 (`tools/overlay.ps1`, a hand edit), and which files. null = unknown |
+| `roundKind`, `firstPass`, `replay`, `heldOut` | `first`, `replay` or `held-out`, set by the pipeline: any earlier scored round of the same scenario makes a round a replay, and so does "replay" in `note`. `heldOut` stays true on a held-out scenario's replays |
+| `checkTypes`, `missCount` | per check type: checks, missed, points lost and possible, penalties, group parts. No ids or titles. `tools/misses.py` reads it |
 | `note` | free text; put `blind-1 first pass` or `replay after <fix>` here |
 | `dir` | the round folder (README, report, config, run log, debug view) |
 
 A round played by the other host and seen only by the dashboard is logged with `host: other` when it ends. Rules:
 
-- Always put `first pass` or `replay` in `note`. **Blind first-pass scores and replay scores are reported
+- The pipeline marks first passes and replays itself. Still put `replay after <fix>` in `note`, so the reason is on record. **Blind first-pass scores and replay scores are reported
   separately**; never average them or replace a first pass with its replay.
+- Rows from before 2026-12-23 lack the `toolkit*`, `overlay`, `roundKind` and `checkTypes` fields, and their `scriptsCommit` on
+  the Windows host is the host's checkout, not what the guest downloaded. `misses.py` still reads them.
+- **Which commit is this hash?** `lab/proxmox/tools/toolkit-hash.sh <commit> [checkout]` prints the `toolkitHash` of any commit.
+- **Held-out scenarios.** `Set-PveHeldOut <scenario>` (loaded with `pve.ps1` / `pvel.ps1`) before its first round. It adds the name to
+  `lab/proxmox/held-out.txt` (git-ignored). Its rounds record totals only: the debug view and the answer key are not fetched, and
+  nothing about the misses is printed or saved. It is refused for a scenario that already has a score.
+
+### Where points are lost
+
+```bash
+python3 lab/proxmox/tools/misses.py                                  # this host: missed checks by type, first passes only
+python3 lab/proxmox/tools/misses.py --platform freebsd --by day --since 2026-12-20
+python3 lab/proxmox/tools/misses.py win.ndjson lin.ndjson --json     # several hosts together, for another program
+```
+
+It names the biggest weakness, then lists per category (forensics, accounts, services, service settings, policies, files, malware,
+software, updates, firewall + kernel, app settings) the checks missed, the points lost and the share of all lost points, for each
+platform and over time. It prints no check ids, titles or answers. Held-out rounds appear as totals at the end. The categories come from
+`docs/CHECKS.md` and from the engine the rounds are built with (`~/bf-round/dist/linux/bluefire types --markdown`, or `--types FILE`).
+The round logic behind these fields is tested by `pwsh -File lab/proxmox/tests/round-records.ps1` (a fake guest; safe anywhere on Linux).
 - Results lines hold no secrets, but `dir` points at answers: do not publish the folders.
 - A summary for the handoff doc is a table of scenario, seed, first-pass score, replay score, and what the toolkit fix was.
 

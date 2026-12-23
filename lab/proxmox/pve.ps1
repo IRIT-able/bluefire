@@ -11,7 +11,7 @@ $PveDir   = $PSScriptRoot
 $PveVmDir = Join-Path $PveDir 'vms'        # <name>.json per practice VM: parallel builds never share a state file
 $Rounds   = Join-Path $PveDir 'rounds'
 $Results  = if ($env:BF_RESULTS) { $env:BF_RESULTS } else { Join-Path $PveDir 'results.ndjson' }   # BF_RESULTS: a writable path when the code dir is read-only (the bf-push service)
-$CpRepo   = if ($env:BF_CPREPO) { $env:BF_CPREPO } elseif ($IsWindows) { 'C:\Users\Admin\Claude Code\Windows hardening automation\latest' } else { Join-Path $HOME 'cp-linux-hardening' }   # local checkout: only its commit id is recorded in results.ndjson
+$CpRepo   = if ($env:BF_CPREPO) { $env:BF_CPREPO } elseif ($IsWindows) { 'C:\Users\Admin\Claude Code\Windows hardening automation\latest' } else { Join-Path $HOME 'cp-linux-hardening' }   # local checkout: the commit recorded when the guest cannot name the one it downloaded
 $CpZip    = if ($env:BF_CPZIP) { $env:BF_CPZIP } else { 'https://github.com/IRIT-able/cp-linux-hardening/archive/refs/heads/main.zip' }   # the branch zip the guest downloads: set BF_CPZIP to the branch the rounds should test
 # GitHub names the unpacked folder <repo>-<branch with / as ->; the Windows scripts are in its windows folder.
 $CpDir    = if ($CpZip -match '^https://github\.com/[^/]+/([^/]+)/archive/refs/heads/(.+)\.zip$') { "$($Matches[1])-$($Matches[2] -replace '/', '-')\windows" } else { 'cp-linux-hardening-improve-audit-and-reports\windows' }
@@ -572,6 +572,7 @@ function Start-PveRound([string]$Name) {
   Start-PveStudentJob $id forensics "cd `$HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol='Tls12'; iwr $CpZip -OutFile cp.zip -UseBasicParsing; Expand-Archive cp.zip . -Force; cd $CpDir; powershell -ExecutionPolicy Bypass -File .\Forensics-Report.ps1"
   $out = Wait-PveStudentJob $id forensics (Get-PveStepMinutes $dl 40) -Soft:$soft   # 40 without a limit: a busy shared node took over 20 min
   Set-Content "$dir\forensics.out" $out
+  Save-PveToolkitManifest $dir delivered { Get-PveToolkitManifest $id }
   $timeUp = Test-PveTimeUp $dl
   if (-not $timeUp) {
     # The guest agent can drop out for a moment ("PID ... does not exist", "agent is not running") while the guest is
@@ -607,6 +608,112 @@ function Start-PveRound([string]$Name) {
   "Next: write the config from the README, the forensics report, and audit.txt, then  Invoke-PveRun $Name <config.psd1>"
 }
 
+# ---------- what a round played, and how it counts ----------
+# The toolkit is identified by what the guest really has: the commit id GitHub (and `git archive`) writes into the
+# archive, and a hash over every file. "Delivered" is taken right after the unpack, "played" right before paste 2, so
+# files changed in between (tools/overlay.ps1, a hand edit) show up. tools/toolkit-hash.sh gives the hash of any commit.
+$HeldOutFile = Join-Path $PveDir 'held-out.txt'   # one blind scenario per line; git-ignored like the results
+
+function Get-PveToolkitManifest([int]$Id) {   # 'commit <sha>', then '<sha256> <path>' per file of the unpacked toolkit
+  $root = ($CpDir -split '\\')[0]
+  Invoke-PveGuest $Id @"
+`$d = (Get-ChildItem C:\Users\*\Desktop\$root -Directory | Select-Object -First 1).FullName
+`$z = Join-Path (Split-Path `$d) 'cp.zip'; `$c = ''
+if (Test-Path `$z) { `$b = [IO.File]::ReadAllBytes(`$z); if (`$b.Length -gt 40) { `$c = [Text.Encoding]::ASCII.GetString(`$b, `$b.Length - 40, 40) } }
+"commit `$c"
+Get-ChildItem `$d -Recurse -File -Force | ForEach-Object { "`$((Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash) `$(`$_.FullName.Substring(`$d.Length + 1).Replace('\', '/'))" }
+"@ 180
+}
+function ConvertFrom-PveToolkitManifest([string]$Text) {   # -> @{ commit; files = path -> sha256 }
+  $m = @{ commit = $null; files = [Collections.Generic.Dictionary[string, string]]::new() }
+  foreach ($l in $Text -split "`r?`n") {
+    if ($l -match '^commit ([0-9a-f]{40})$') { $m.commit = $Matches[1] }
+    elseif ($l -match '^([0-9a-fA-F]{64})\s+\*?(?:\./)?(.+)$') { $m.files[$Matches[2]] = $Matches[1].ToLowerInvariant() }
+  }
+  $m
+}
+function Get-PveToolkitHash($Files) {   # sha256 over the sorted '<sha256> <path>' lines
+  $lines = [string[]]@($Files.GetEnumerator() | ForEach-Object { "$($_.Value) $($_.Key)" }); [Array]::Sort($lines, [StringComparer]::Ordinal)
+  [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($lines -join "`n") + "`n"))).ToLowerInvariant()
+}
+function Save-PveToolkitManifest([string]$Dir, [string]$Stage, [scriptblock]$Read) {
+  # $Stage: delivered or played. A round never fails over its bookkeeping: without a manifest the row says so.
+  Remove-Item "$Dir/toolkit-$Stage.txt" -ErrorAction SilentlyContinue
+  for ($try = 1; $try -le 2; $try++) {
+    try { $t = "$(& $Read)"; if ((ConvertFrom-PveToolkitManifest $t).files.Count) { Set-Content "$Dir/toolkit-$Stage.txt" $t; return }; $why = 'no files listed' } catch { $why = $_.Exception.Message.Trim() }
+    if ($try -lt 2) { Start-Sleep 5 }
+  }
+  Write-Warning "could not read the toolkit version in the guest ($Stage): $why"
+}
+function Get-PveToolkitRecord([string]$Dir, [string]$Source) {
+  # The row's toolkit fields. overlay is $null (unknown) when either manifest is missing.
+  $m = @{}; foreach ($s in 'delivered', 'played') { if (Test-Path "$Dir/toolkit-$s.txt") { $m[$s] = ConvertFrom-PveToolkitManifest (Get-Content "$Dir/toolkit-$s.txt" -Raw) } }
+  $d = $m['delivered']; $p = $m['played']; $changed = @(); $overlay = $null; $files = $null
+  if ($d -and $p -and $p.commit -and $p.commit -ne $d.commit) { $d = $p }   # Linux paste 2 unpacked a newer copy of the branch: that is what was delivered
+  elseif ($d -and $p -and -not $p.commit) { $p.commit = $d.commit }
+  if ($d -and $p) {
+    # The configs, logs and reports a round writes beside the scripts are not part of the toolkit: only files that came
+    # with it, and scripts added to it, count.
+    $files = [Collections.Generic.Dictionary[string, string]]::new()
+    foreach ($k in $d.files.Keys) { if ($p.files.ContainsKey($k)) { $files[$k] = $p.files[$k] }; if (-not $p.files.ContainsKey($k) -or $p.files[$k] -ne $d.files[$k]) { $changed += $k } }
+    foreach ($k in $p.files.Keys) { if (-not $d.files.ContainsKey($k) -and $k -match '\.(ps1|psm1|sh|py)$') { $files[$k] = $p.files[$k]; $changed += $k } }
+    $overlay = $changed.Count -gt 0
+  } elseif ($p) { $files = $p.files } elseif ($d) { $files = $d.files }
+  $any = if ($p) { $p } else { $d }
+  [ordered]@{ toolkitCommit = $(if ($any) { $any.commit }); toolkitHash = $(if ($files) { Get-PveToolkitHash $files }); toolkitSource = $Source
+    overlay = $overlay; overlayFiles = @($changed | Sort-Object) }
+}
+
+function Get-PveResultRows {   # results.ndjson as objects; a broken line is skipped, not fatal
+  if (Test-Path $Results) { Get-Content $Results | Where-Object { $_.Trim() } | ForEach-Object { try { $_.TrimStart([char]0xFEFF) | ConvertFrom-Json } catch { } } }
+}
+function Get-PveScoredRows([string]$Scenario) { @(Get-PveResultRows | Where-Object { $_.scenario -eq $Scenario -and $null -ne $_.max -and -not $_.buildFailed -and -not $_.invalid -and $_.host -ne 'other' }) }
+function Test-PveHeldOut([string]$Scenario) { (Test-Path $HeldOutFile) -and ($Scenario -in @(Get-Content $HeldOutFile | ForEach-Object { $_.Trim() })) }
+function Set-PveHeldOut([string]$Scenario) {
+  # Mark a blind scenario held-out BEFORE it is played: its rounds record only totals. Misses, the debug view and the answer key are not collected.
+  if (Test-PveHeldOut $Scenario) { "$Scenario is already held-out"; return }
+  if (Get-PveScoredRows $Scenario) { throw "$Scenario has already been scored, so it cannot be held-out" }
+  Add-Content $HeldOutFile $Scenario; "$Scenario is held-out: only its totals will be recorded"
+}
+function Get-PveRoundKind([string]$Scenario, [string]$Dir, [string]$Note) {
+  # first, replay or held-out. Any earlier scored round of the scenario (any seed) makes this one a replay; a second
+  # collection of the same round (same folder) keeps the first one's kind.
+  $rows = Get-PveScoredRows $Scenario
+  $same = @($rows | Where-Object { $_.dir -eq $Dir -and $_.roundKind }); if ($same) { return $same[-1].roundKind }
+  if (@($rows | Where-Object dir -ne $Dir) -or ($Note -match 'replay' -and $Note -notmatch 'first pass')) { return 'replay' }
+  if (Test-PveHeldOut $Scenario) { 'held-out' } else { 'first' }
+}
+function Add-PveRoundFields($Row, [string]$DebugHtml, [string]$Source) {
+  # Adds the fields both platforms share. Everything that was in the row before keeps its name and meaning.
+  $held = Test-PveHeldOut $Row.scenario
+  $kind = Get-PveRoundKind $Row.scenario $Row.dir $Row.note
+  $Row.roundKind = $kind; $Row.firstPass = $kind -ne 'replay'; $Row.replay = $kind -eq 'replay'; $Row.heldOut = $held
+  $Row.missCount = $Row.scored - $Row.found
+  if ($held) { $Row.misses = @() } else { $Row.checkTypes = Get-PveCheckTypes $DebugHtml }
+  $t = Get-PveToolkitRecord $Row.dir $Source
+  foreach ($k in $t.Keys) { $Row[$k] = $t[$k] }
+}
+function Get-PveRoundLabel($Row) {
+  $k = if ($Row.heldOut -and $Row.replay) { 'held-out, replay' } elseif ($Row.heldOut) { 'held-out (totals only)' } elseif ($Row.replay) { 'replay' } else { 'first pass' }
+  $o = if ($null -eq $Row.overlay) { 'overlay unknown' } elseif ($Row.overlay) { "with overlay: $($Row.overlayFiles -join ', ')" } else { 'no overlay' }
+  "$k, toolkit $(if ($Row.toolkitCommit) { $Row.scriptsCommit } else { "$($Row.scriptsCommit) (not confirmed in the guest)" }), $o"
+}
+function Get-PveCheckTypes([string]$DebugHtml) {
+  # Per check type of the coach debug view: checks, missed, points lost, points possible, penalty. No ids or titles:
+  # tools/misses.py groups these into forensics, accounts, services and so on.
+  $o = [ordered]@{}
+  foreach ($m in [regex]::Matches($DebugHtml, '<tr><td>([^<]*)<br><small>([^<]*)</small><br>(.*?)</td><td class="[^"]*">([^<]*)</td><td>(-?\d+)</td><td>(-?\d+)</td>')) {
+    $type = $m.Groups[2].Value; $pts = [int]$m.Groups[5].Value; $worth = [int]$m.Groups[6].Value; $state = $m.Groups[4].Value
+    if (-not $o.Contains($type)) { $o[$type] = [ordered]@{ checks = 0; missed = 0; lost = 0; max = 0; penalty = 0; parts = 0; partsMissed = 0 } }
+    $e = $o[$type]
+    if ($pts -lt 0) { $e.penalty += $pts }
+    elseif ($state -match 'deduped' -or $worth -lt 0) { }
+    elseif ($worth) { $e.checks++; $e.max += $worth; if ($pts -lt $worth) { $e.missed++; $e.lost += $worth - $pts } }
+    else { $e.parts++; if ($state -ne 'pass') { $e.partsMissed++ } }   # worth 0: part of a group; the points are on the 'group' line
+  }
+  $o
+}
+
 function Get-PveMisses([string]$DebugHtml) {
   # Rows of the coach debug view ("every check") that are not fully earned, and active penalties.
   [regex]::Matches($DebugHtml, '<tr><td>([^<]*)<br><small>([^<]*)</small><br>(.*?)</td><td class="[^"]*">([^<]*)</td><td>(-?\d+)</td><td>(-?\d+)</td>') |
@@ -622,6 +729,7 @@ function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, 
   if ((Resolve-Path $Config).Path -ne [IO.Path]::GetFullPath("$dir/cp-config.psd1")) { Copy-Item $Config "$dir\cp-config.psd1" }
   $dl = $rj.deadline
   if (Test-PveTimeUp $dl) { Write-Warning "$Name : the round's time is up; recording the score without running CP-Run"; Complete-PveRun $Name 0 $SettleMinutes $Note; return }
+  Save-PveToolkitManifest $dir played { Get-PveToolkitManifest $id }   # after any overlay, right before it runs
   $t1 = Get-Date
   Set-PvePhase $Name 'CP-Run (paste 2)'
   Start-PveStudentJob $id run "cd `$HOME\Desktop\$CpDir; [IO.File]::WriteAllBytes(`"`$PWD\cp-config.psd1`",[Convert]::FromBase64String('$b64')); powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -ForensicsDone"
@@ -694,21 +802,23 @@ catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCo
   }
   $rep | ConvertTo-Json -Depth 6 | Set-Content "$dir\score.json"
 
-  # Run log [t] timings, CP-Errors, coach debug view (misses: diagnosis only, after the run).
+  # Run log [t] timings, CP-Errors, coach debug view (misses: diagnosis only, after the run; never for a held-out scenario).
+  $held = Test-PveHeldOut $v.scenario
   $guest = Invoke-PveGuest $id @"
 `$w = Join-Path (Get-ChildItem C:\Users\*\Desktop\$CpDir -Directory | Select-Object -First 1).FullName ''
 `$logs = Get-ChildItem `$w -Filter 'cp-log-*.txt' | Sort-Object LastWriteTime   # background windows (Defender, features) write their own logs: take the main run's
 `$main = @(`$logs | Where-Object { Select-String -LiteralPath `$_.FullName -Pattern 'Automatic run finished' -SimpleMatch -Quiet })
 `$log = if (`$main) { `$main[-1] } else { `$logs | Select-Object -Last 1 }
 `$err = Get-ChildItem C:\Users\*\Desktop\CP-Errors-*.txt | Sort-Object LastWriteTime | Select-Object -Last 1
-`$dbg = (Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8640/debug -Body @{ pass = '$($v.coachDebugPassphrase)' }).Content
+`$dbg = $(if ($held) { "''" } else { "(Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8640/debug -Body @{ pass = '$($v.coachDebugPassphrase)' }).Content" })
 @{ log = if (`$log) { [IO.File]::ReadAllText(`$log.FullName) }; errors = if (`$err) { [IO.File]::ReadAllText(`$err.FullName) }; debug = `$dbg } | ConvertTo-Json -Compress
 "@ 600 | ConvertFrom-Json   # /debug's pass is frozen now: it returns at once
-  if ($guest.debug -notmatch '<tr>') { Write-Warning "$Name : /debug gave no check table (wrong passphrase in vms\$Name.json?): misses not recorded" }
-  Set-Content "$dir\cp-log.txt" $guest.log; Set-Content "$dir\cp-errors.txt" $guest.errors; Set-Content "$dir\debug.html" $guest.debug
+  if (-not $held -and $guest.debug -notmatch '<tr>') { Write-Warning "$Name : /debug gave no check table (wrong passphrase in vms\$Name.json?): misses not recorded" }
+  Set-Content "$dir\cp-log.txt" $guest.log; Set-Content "$dir\cp-errors.txt" $guest.errors; if (-not $held) { Set-Content "$dir\debug.html" $guest.debug }
   $misses = @(Get-PveMisses $guest.debug)
   $timings = @("$($guest.log)" -split "`r?`n" | Where-Object { $_ -match '^\[t\]' } | ForEach-Object { $_.Trim() })
-  $commit = git -C $CpRepo rev-parse --short HEAD
+  $tk = Get-PveToolkitRecord $dir
+  $commit = if ($tk.toolkitCommit) { $tk.toolkitCommit.Substring(0, 7) } else { git -C $CpRepo rev-parse --short HEAD }   # toolkitCommit $null in the row = this is only the local checkout's commit
   $row = [ordered]@{
     ts = (Get-Date).ToString('o'); name = $Name; scenario = $v.scenario; seed = $v.seed; os = $v.os
     score = $rep.points + $rep.penalties; points = $rep.points; penalties = $rep.penalties; max = $rep.max; found = $rep.found; scored = $rep.scored
@@ -717,11 +827,13 @@ catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCo
     timeLimit = $rep.time_limit; timeUp = $timeUp
     timings = $timings; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
   }
+  Add-PveRoundFields $row $guest.debug $CpZip
   $row | ConvertTo-Json -Compress -Depth 4 | Add-Content $Results
   $v = Get-PveVm $Name; $v.status = 'played'; $v.phase = ''; Save-PveVm $v
   "$Name : $($row.score)/$($row.max) ($($row.pct)%)  round $([int]($rep.elapsed / 60)) min, run $([int]($runSec / 60)) min"
+  "Recorded as: $(Get-PveRoundLabel $row)"
   if ($misses) { 'MISSES:'; $misses | ForEach-Object { "  $_" } }
-  if (-not $noReview) { Save-PveAnswerKey $Name }   # the round is already ended: this fetches the key
+  if (-not $noReview -and -not $held) { Save-PveAnswerKey $Name }   # the round is already ended: this fetches the key
 }
 
 function Save-PveAnswerKey([string]$Name) {

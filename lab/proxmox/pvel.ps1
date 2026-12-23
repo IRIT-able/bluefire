@@ -514,6 +514,17 @@ function Wait-PveLinuxStudentJob([int]$Id, [string]$Tag, [int]$Minutes, [switch]
   Invoke-PveGuestSh $Id "cat $d/$Tag.out 2>/dev/null; rm -f $d/$Tag.* $d/step" 120
 }
 
+function Get-PveToolkitIdCmd([int]$Id, [string]$Stage) {
+  # Shell (run in ~ as the student, cp-linux unpacked): writes 'commit <sha>' and every file's sha256 to the job folder,
+  # then drops the archive. Always succeeds: this is bookkeeping, not part of the round.
+  $d = if (Test-PveIdBsd $Id) { '/var/run/bf-loop' } else { '/run/bf-loop' }
+  "{ { c=`$(gzip -dc .cptk.tgz 2>/dev/null | head -c 4096 | LC_ALL=C grep -ao 'comment=[0-9a-f]*' | head -n1); echo `"commit `${c#comment=}`"; s=sha256sum; command -v sha256sum >/dev/null || s='sha256 -r'; (cd cp-linux && find . -type f -print0 | xargs -0 `$s); } > $d/toolkit-$Stage.txt 2>/dev/null; rm -f .cptk.tgz; true; }"
+}
+function Read-PveLinuxToolkitManifest([int]$Id, [string]$Stage) {
+  $d = if (Test-PveIdBsd $Id) { '/var/run/bf-loop' } else { '/run/bf-loop' }
+  Invoke-PveGuestSh $Id "cat $d/toolkit-$Stage.txt" 60
+}
+
 $ForensicsSectionsL = 'questions', 'users', 'logins', 'ports', 'proc', 'history', 'trash', 'os'
 
 function Get-PveLinuxTimings([string]$Log) {
@@ -577,10 +588,12 @@ function Start-PveLinuxRound([string]$Name) {
   $bsd = Test-PveIdBsd $id; $sub = if ($bsd) { 'cp-linux/freebsd' } else { 'cp-linux' }
   if ($bsd) { $fr = "echo 'FreeBSD: no forensics-helpers.sh; see full-audit.sh (recon.txt)'" }
   $tk = Send-PveLinuxToolkit $id
-  $get = if ($tk -and $bsd) { Set-Content "$dir/toolkit.txt" $tk; 'tar -xzf .cptk.tgz && rm -f .cptk.tgz' }
-         elseif ($tk) { Set-Content "$dir/toolkit.txt" $tk; "cat .cptk.b64.* | $(Get-PveB64Decode $id) | tar -xz && rm -f .cptk.b64.*" } else { "$(Get-PveHttpCmd $id $CpTarUrl) | tar -xz" }
-  Start-PveLinuxStudentJob $id forensics "cd ~ && $get && rm -rf cp-linux && mv $CpDirL cp-linux && cd $sub && cp config.conf.example config.conf && cd ~/cp-linux && { $fr; } > ~/Desktop/Forensics-Report-`$(date +%Y%m%d-%H%M%S).txt"
+  # The archive stays in ~/.cptk.tgz until Get-PveToolkitIdCmd has read the commit id in it.
+  $get = if ($tk -and $bsd) { Set-Content "$dir/toolkit.txt" $tk; 'tar -xzf .cptk.tgz' }
+         elseif ($tk) { Set-Content "$dir/toolkit.txt" $tk; "cat .cptk.b64.* | $(Get-PveB64Decode $id) > .cptk.tgz && tar -xzf .cptk.tgz && rm -f .cptk.b64.*" } else { "$(Get-PveHttpCmd $id $CpTarUrl) > .cptk.tgz && tar -xzf .cptk.tgz" }
+  Start-PveLinuxStudentJob $id forensics "cd ~ && $get && rm -rf cp-linux && mv $CpDirL cp-linux && $(Get-PveToolkitIdCmd $id delivered) && cd $sub && cp config.conf.example config.conf && cd ~/cp-linux && { $fr; } > ~/Desktop/Forensics-Report-`$(date +%Y%m%d-%H%M%S).txt"
   Set-Content "$dir/forensics.out" (Wait-PveLinuxStudentJob $id forensics (Get-PveStepMinutes $dl 20) -Soft:$soft)
+  Save-PveToolkitManifest $dir delivered { Read-PveLinuxToolkitManifest $id delivered }
   # Without the toolkit every later step would run against nothing and log a meaningless score.
   if ((Invoke-PveGuestSh $id "test -d /home/$TplUser/$sub && echo yes || echo no" 60) -ne 'yes') {
     throw "$Name : the toolkit was not downloaded or unpacked (exit $($PveJobRc['forensics'])): see $dir/forensics.out"
@@ -640,10 +653,11 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   $fresh = ''
   $tk = Send-PveLinuxToolkit $id
   $dec = Get-PveB64Decode $id; $sub = if (Test-PveIdBsd $id) { 'cp-linux/freebsd' } else { 'cp-linux' }
-  $unpack = if (Test-PveIdBsd $id) { 'tar -xzf .cptk.tgz && rm -f .cptk.tgz' } else { "cat .cptk.b64.* | $dec | tar -xz && rm -f .cptk.b64.*" }
+  $unpack = if (Test-PveIdBsd $id) { 'tar -xzf .cptk.tgz' } else { "cat .cptk.b64.* | $dec > .cptk.tgz && tar -xzf .cptk.tgz && rm -f .cptk.b64.*" }
   if ($tk) { Set-Content "$dir/toolkit.txt" $tk; $fresh = "cd ~ && $unpack && rm -rf cp-linux && mv $CpDirL cp-linux && " }
-  Start-PveLinuxStudentJob $id run "${fresh}cd ~/cp-linux && echo '$b64' | $dec > /home/$TplUser/$sub/config.conf && { [ ! -f forensics-answer.py ] || sudo -A python3 -I ./forensics-answer.py --apply; } && cd ~/$sub && printf 'APPLY\n' | sudo -A env CP_ASSUME_YES=1 ./run-all.sh --apply"
+  Start-PveLinuxStudentJob $id run "${fresh}cd ~ && $(Get-PveToolkitIdCmd $id played) && cd ~/cp-linux && echo '$b64' | $dec > /home/$TplUser/$sub/config.conf && { [ ! -f forensics-answer.py ] || sudo -A python3 -I ./forensics-answer.py --apply; } && cd ~/$sub && printf 'APPLY\n' | sudo -A env CP_ASSUME_YES=1 ./run-all.sh --apply"
   Wait-PveLinuxStudentJob $id run (Get-PveStepMinutes $dl 75) -Soft:($null -ne $dl) | Set-Content "$dir/run.out"
+  Save-PveToolkitManifest $dir played { Read-PveLinuxToolkitManifest $id played }
   Set-Content "$dir/run.rc" $PveJobRc['run']   # '' = run-all.sh did not finish (time ran out or the job died)
   if ($PveJobRc['run'] -ne '0') { Write-Warning "$Name : run-all.sh exit status '$($PveJobRc['run'])' (see $dir/run.out)" }
   Complete-PveLinuxRun $Name ([int]((Get-Date) - $t1).TotalSeconds) $SettleMinutes $Note
@@ -687,13 +701,17 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
   else { $rep = $r2 }
   $rep | ConvertTo-Json -Depth 6 | Set-Content "$dir/score.json"
   $log = Invoke-PveGuestSh $id 'f=$(ls -t /root/cp-log-*.txt 2>/dev/null | head -n1); [ -n "$f" ] && cat "$f" || true' 120
-  $dbg = Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/debug "pass=$($v.coachDebugPassphrase)") 600   # frozen now: returns at once
-  if ($dbg -notmatch '<tr>') { Write-Warning "$Name : /debug gave no check table (wrong passphrase in vms/$Name.json?): misses not recorded" }
+  $held = Test-PveHeldOut $v.scenario   # a held-out scenario: totals only, its misses are never fetched
+  $dbg = if ($held) { '' } else { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/debug "pass=$($v.coachDebugPassphrase)") 600 }   # frozen now: returns at once
+  if (-not $held -and $dbg -notmatch '<tr>') { Write-Warning "$Name : /debug gave no check table (wrong passphrase in vms/$Name.json?): misses not recorded" }
   $errors = @("$log" -split "`r?`n" | Where-Object { $_ -match '\[ERROR\]' })
-  Set-Content "$dir/cp-log.txt" $log; Set-Content "$dir/cp-errors.txt" ($errors -join "`n"); Set-Content "$dir/debug.html" $dbg
+  Set-Content "$dir/cp-log.txt" $log; Set-Content "$dir/cp-errors.txt" ($errors -join "`n"); if (-not $held) { Set-Content "$dir/debug.html" $dbg }
   $misses = @(Get-PveMisses $dbg)
   $timings = @(Get-PveLinuxTimings $log)
-  $commit = if (Test-Path "$dir/toolkit.txt") { (Get-Content "$dir/toolkit.txt" -Raw).Trim() } else { try { (Invoke-RestMethod 'https://api.github.com/repos/IRIT-able/cp-linux-hardening/commits/main' -TimeoutSec 15).sha.Substring(0, 7) } catch { '' } }
+  # toolkit.txt = '<branch>@<commit>' of a copied branch. Otherwise the commit in the archive GitHub sent; asking GitHub
+  # now would name today's main, not the one this round downloaded (toolkitCommit is $null in the row when it comes to that).
+  $tkr = Get-PveToolkitRecord $dir
+  $commit = if (Test-Path "$dir/toolkit.txt") { (Get-Content "$dir/toolkit.txt" -Raw).Trim() } elseif ($tkr.toolkitCommit) { $tkr.toolkitCommit.Substring(0, 7) } else { try { (Invoke-RestMethod 'https://api.github.com/repos/IRIT-able/cp-linux-hardening/commits/main' -TimeoutSec 15).sha.Substring(0, 7) } catch { '' } }
   $row = [ordered]@{
     ts = (Get-Date).ToString('o'); name = $Name; scenario = $v.scenario; seed = $v.seed; os = $v.os
     score = $rep.points + $rep.penalties; points = $rep.points; penalties = $rep.penalties; max = $rep.max; found = $rep.found; scored = $rep.scored
@@ -703,11 +721,13 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     timings = $timings; errors = $errors.Count; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
     runExit = $(if (Test-Path "$dir/run.rc") { (Get-Content "$dir/run.rc" -Raw).Trim() } else { $null })
   }
+  Add-PveRoundFields $row $dbg $(if (Test-Path "$dir/toolkit.txt") { "branch $($commit -replace '@[^@]*$')" } else { $CpTarUrl })
   $row | ConvertTo-Json -Compress -Depth 4 | Add-Content $Results
   $v = Get-PveVm $Name; $v.status = 'played'; $v.phase = ''; Save-PveVm $v
   "$Name : $($row.score)/$($row.max) ($($row.pct)%)  round $([int]($rep.elapsed / 60)) min, run $([int]($RunSec / 60)) min"
+  "Recorded as: $(Get-PveRoundLabel $row)"
   if ($misses) { 'MISSES:'; $misses | ForEach-Object { "  $_" } }
-  if (-not $noReview) { Save-PveLinuxAnswerKey $Name }   # the round is already ended: this fetches the key
+  if (-not $noReview -and -not $held) { Save-PveLinuxAnswerKey $Name }   # the round is already ended: this fetches the key
 }
 
 function Save-PveLinuxAnswerKey([string]$Name) {

@@ -188,9 +188,10 @@ One JSON object per line, appended by `Invoke-PveRun` / `Complete-PveRun`, then 
 | `misses` | checks not fully earned: `id [state] title: got/max` |
 | `timings` | the run log's `[t]` lines (slow modules) |
 | `forensicsSec`, `runSec`, `roundSec`, `totalSec` | paste 1 time, paste 2 run time, round start to final score, everything |
-| `scriptsCommit` | the hardening-scripts commit the round downloaded |
+| `scriptsCommit`, `toolkitHash`, `overlay` | the hardening-scripts commit the guest downloaded, the hash of what it played, and whether an overlay changed it (RUNBOOK section 5) |
 | `note` | what the run was (e.g. "BLIND first pass", "REPLAY after fixes", "regression sweep") |
-| added by hand | `firstPass` / `blind` / `replay` (booleans), `missCauses` (miss id → cause), `fixCommit` |
+| `roundKind`, `firstPass`, `replay`, `heldOut` | set by the pipeline since 2026-12-23; older rows have some of them added by hand |
+| added by hand | `blind` (boolean), `missCauses` (miss id → cause), `fixCommit` |
 
 Report each round in one line: scenario, score, run time, misses (or "none").
 

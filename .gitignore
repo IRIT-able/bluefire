@@ -8,6 +8,7 @@
 /lab/proxmox/vms/
 /lab/proxmox/rounds/
 /lab/proxmox/results.ndjson
+/lab/proxmox/held-out.txt
 /lab/proxmox/practice-vms.share.json
 /lab/proxmox/*.crt
 /lab/proxmox/*.pem

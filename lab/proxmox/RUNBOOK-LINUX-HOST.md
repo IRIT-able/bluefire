@@ -270,7 +270,7 @@ Use it for scenarios written specifically to beat the toolkit.
 
 After every round:
 1. `results.ndjson` gets one line per run automatically: name, score/max/%, penalties, errors, runSec, timings,
-   misses, `scriptsCommit`, note.
+   misses, `scriptsCommit`, note, the toolkit's hash, first pass / replay / held-out, and misses per check type (RUNBOOK section 5).
 2. In the round log (a private notes file, outside git), write:
    - scenario, OS and seed;
    - score and first-pass %;
