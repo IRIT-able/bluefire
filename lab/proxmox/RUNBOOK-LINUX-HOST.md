@@ -163,9 +163,9 @@ Start-PveLinuxRound <name>
 #   paste 1 as student: download the toolkit, forensics report, audit, and the deep audit (recon.sh --deep / full-audit.sh),
 #   which must run to the end: checked, tried once more if the clock allows, and marked in the row if it still did not
 #   -> lab/proxmox/rounds/<name>-<time>/ readme.txt, forensics-questions.txt, report.txt, audit.txt, recon.txt
-# write config.conf (below)
+# write config.conf and answers.json (below)
 Invoke-PveLinuxRun <name> <config.conf> -Note '<what this run tests>'
-#   paste 2 as student: config.conf, forensics-answer.py --apply, run-all.sh --apply; waits for the score to settle,
+#   paste 2 as student: config.conf, forensics-answer.py --apply, your answers.json, run-all.sh --apply; waits for the score to settle,
 #   collects run.out, cp-log.txt, cp-errors.txt, score.json, debug.html, then appends results.ndjson
 Complete-PveLinuxRun <name> [RunSec] [SettleMinutes] [Note]   # re-collect, e.g. after the wait timed out
 #   'VOID round, not a score' = the scoring service was lost (RUNBOOK section 4): the row has no score; revert and play again
@@ -232,7 +232,22 @@ Start from `config.conf.example` (FreeBSD: `freebsd/config.conf.example`) and se
 - **Everything else:** leave the defaults on. The fix options (`*_FIX`, `*_HARDEN`) default to "yes" because the
   scoring rewards them; turn one off only when the README protects what it would change.
 
-Leave the forensics questions to `forensics-answer.py`. A question it cannot answer stays blank and counts as a miss.
+### Answering the forensics questions
+
+You are the player who reads the questions; the scripts are there to put the evidence in front of you.
+- Read every question in `forensics-questions.txt`, then look for its evidence in `report.txt` (its last part is
+  `forensics-answer.py`'s own try, with the candidates it was not sure of), `audit.txt` and `recon.txt`. Decode, count
+  or compare as the question asks.
+- Write the answers to `answers.json` in the round's folder: `{"1": "answer", "4": ["first", "second"]}`. The key is the
+  question number; a list becomes one ANSWER line each. Follow the format of the question's EXAMPLE.
+- Paste 2 runs `forensics-answer.py --apply` first, then types your answers in: they fill the blanks and replace the
+  script's answer where you gave another one. Name only the questions you want to answer or correct.
+- Answer only from what the scripts showed. A question whose evidence they did not show stays with the script; log it as
+  "evidence not shown", because that is a gap to fix in the toolkit.
+- The results row counts who answered (`answeredBy`: script, same, player, changed, blank). Rows without it are from
+  before 2026-12-23, when only the script answered: do not compare their forensics points with later ones.
+- `answers.json` stays in `rounds/`, which is never committed.
+
 The toolkit holds destructive steps behind `forensics_gate` until the questions are answered.
 
 ---

@@ -36,6 +36,14 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   $rule = '=' * 100; $script:WinHead = "Full audit now  Windows  DC=False`n"
   $script:WinParts = @("`n$rule`nACCOUNTS`n$rule`n  one`n", "`n$rule`nREGISTRY HARDENING`n$rule`n  !! P2 made-up policy off : HKLM\X\MadeUpValue = '0'`n", "`n$rule`nFLAGS (1) - paste this list back. Took 7 s. Full file: x`n$rule`n!! P2 made-up policy off : HKLM\X\MadeUpValue = '0'`n")
   Set-Content "$sb/tk/windows/Full-Audit.ps1" "Sec 'ACCOUNTS'`nif (`$IsDC) {`n    Sec 'AD GROUPS (nested)'`n}`nSec 'REGISTRY HARDENING'`nSec `"FLAGS (`$(`$flags.Count)) - paste`""
+  Set-Content "$sb/tk/forensics-answer.py" @'
+import glob, sys
+print("fa tried")
+for n in (1, 2, 5) if "--apply" in sys.argv else ():
+    for f in glob.glob("__SB__/home/student/Desktop/Forensics Question %d.txt" % n):
+        s = open(f).read(); open(f, "w").write(s.replace("ANSWER: <type your answer here>", "ANSWER: by-script"))
+'@.Replace('__SB__', $sb)
+  function Get-ThrownL([scriptblock]$Do) { try { $null = & $Do 3>&1; 'did not throw' } catch { "$_" } }
   Set-Content "$sb/tk/forensics-helpers.sh" "#!/bin/bash`necho `$1"
   Set-Content "$sb/tk/name with space.txt" 'x'
   bash -c "chmod +x '$sb'/tk/*.sh '$sb'/tk/freebsd/*.sh; git init -q -b main '$sb/tk' && $g add -A && $g commit -qm one && git -C '$sb/tk' branch work"
@@ -198,7 +206,7 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   Check 'win: no report left on the disk: the void row just has no lastSeen' "[$((Last).lastSeen)]" '[]'
   $n0 = @(Get-Content $Results).Count; $script:Slept = 0; $t = Get-Thrown { Complete-PveRun bf-v1 }
   Check 'win: collecting a lost round again adds no second row' "$(@(Get-Content $Results).Count - $n0) $([bool]($t -match 'VOID'))" '0 True'
-  New-FakeVm bf-v1 madeup-v1 win11; $null = Start-PveRound bf-v1 3>&1; $null = Invoke-PveRun bf-v1 "$sb/cfg" -SettleMinutes 0 3>&1
+  Set-FakeClock 2; New-FakeVm bf-v1 madeup-v1 win11; $null = Start-PveRound bf-v1 3>&1; $null = Invoke-PveRun bf-v1 "$sb/cfg" -SettleMinutes 0 3>&1
   Check 'win: a void round is not a first pass: the next one is' "$((Last).roundKind) $((Last).score)" 'first 70'
 
   # ---------- a start that was cut off: the record still names the round before it ----------
@@ -260,7 +268,21 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
 
   # ---------- Linux: GitHub main, then a copied branch that gets a fix between paste 1 and paste 2 ----------
   $script:OsType = 'l26'; Reset-LinuxGuest; New-FakeVm bfl-a madeup-l debian12
-  $null = Start-PveLinuxRound bfl-a; $out = Invoke-PveLinuxRun bfl-a "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
+  # five questions: the script answers 1, 2 and 5; the player answers 3 and 4, corrects 2 and agrees on 5; 6 stays blank
+  $fqText = { param($q) "Example`nANSWER: Silver`n====================`n$q`nANSWER: <type your answer here>`n" }
+  1..6 | ForEach-Object { [IO.File]::WriteAllText("$sb/home/student/Desktop/Forensics Question $_.txt", (& $fqText "made-up question $_")) }
+  $null = Start-PveLinuxRound bfl-a; $rd = (Get-PveVm bfl-a).round
+  Check 'linux: the answer script is tried in paste 1, look only' "$([bool]((Get-Content "$rd/report.txt" -Raw) -match 'look only[\s\S]*fa tried')) $([bool]((Get-Content "$sb/home/student/Desktop/Forensics Question 1.txt" -Raw) -match 'by-script'))" 'True False'
+  Set-Content "$rd/answers.json" 'not json'
+  Check 'linux: broken answers stop the run before anything is changed' "$([bool]((Get-ThrownL { Invoke-PveLinuxRun bfl-a "$sb/cfg" -SettleMinutes 0 }) -match 'is not a JSON object')) $(Test-Path "$rd/run.out")" 'True False'
+  Set-Content "$rd/answers.json" '{"2": "it''s \\made up", "3": ["one", "two"], "4": "\u00e9t\u00e9 $HOME", "5": "by-script", "9": "x"}'
+  $out = Invoke-PveLinuxRun bfl-a "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
+  $got = 1..6 | ForEach-Object { ((Get-Content "$sb/home/student/Desktop/Forensics Question $_.txt" | Select-Object -Skip 3 | Where-Object { $_ -match '^ANSWER' }) -replace '^ANSWER: ') -join '+' }
+  Check 'linux: script answers first, the player fills and corrects' ($got -join '|') "by-script|it's \made up|one+two|$([char]0xe9)t$([char]0xe9) `$HOME|by-script|<type your answer here>"
+  Check 'linux: the example above the ruler is untouched' (Get-Content "$sb/home/student/Desktop/Forensics Question 3.txt" -TotalCount 2 | Select-Object -Last 1) 'ANSWER: Silver'
+  Check 'linux: the row counts who answered; no answer is in the run log' "$($r.answeredBy.script) $($r.answeredBy.changed) $($r.answeredBy.player) $($r.answeredBy.same) $($r.answeredBy.blank) $([bool]((Get-Content "$rd/run.out" -Raw) -match 'made up'))" '1 1 2 1 1 False'
+  Check 'linux: an answer without a question is named' ([bool]((Get-Content "$rd/run.out" -Raw) -match 'WARNING: an answer was given for question 9')) True
+  Check 'linux: the helper file is gone' (Test-Path "$sb/home/student/.cache/fq-fill.py") False
   Check 'linux: old fields kept' "$($r.score)/$($r.max) $($r.misses.Count) $($r.runExit)" '70/100 4 0'
   Check 'linux main: commit and hash' "$($r.toolkitCommit) $($r.toolkitHash) $($r.scriptsCommit)" "$c1 $h1 $($c1.Substring(0, 7))"
   Check 'linux main: no overlay, first' "$($r.overlay) $($r.roundKind)" 'False first'

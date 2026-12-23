@@ -602,6 +602,8 @@ function Start-PveLinuxRound([string]$Name) {
   # replaced by full-audit.sh below (read-only, saved as recon.txt).
   $bsd = Test-PveIdBsd $id; $sub = if ($bsd) { 'cp-linux/freebsd' } else { 'cp-linux' }
   if ($bsd) { $fr = "echo 'FreeBSD: no forensics-helpers.sh; see full-audit.sh (recon.txt)'" }
+  # The answer script, look only: its candidates and evidence are what the player answers from (see answers.json below).
+  $fr += "; echo; echo '########## forensics-answer.py (look only)'; [ ! -f forensics-answer.py ] || timeout 600 sudo -A python3 -I ./forensics-answer.py 2>&1 || true"
   $tk = Send-PveLinuxToolkit $id
   # The archive stays in ~/.cptk.tgz until Get-PveToolkitIdCmd has read the commit id in it.
   $get = if ($tk -and $bsd) { Set-Content "$dir/toolkit.txt" $tk; 'tar -xzf .cptk.tgz' }
@@ -642,7 +644,8 @@ function Start-PveLinuxRound([string]$Name) {
   "Report:    $dir/report.txt"
   "Audit:     $dir/audit.txt"
   "Deep:      $dir/recon.txt   (the deep read-only audit; read its PRIORITISED FINDINGS before writing the config)"
-  "Forensics: $dir/forensics-questions.txt"
+  "Forensics: $dir/forensics-questions.txt   (evidence: report.txt, whose last part is the answer script's own try, audit.txt, recon.txt)"
+  "Answers:   write $dir/answers.json, {`"1`": `"answer`", `"4`": [`"first`", `"second`"]}: what the player answers; paste 2 types it in"
   "Next: write config.conf from those (docs/config-from-readme-linux.md in cp-linux-hardening), then  Invoke-PveLinuxRun $Name <config.conf>"
 }
 
@@ -670,6 +673,14 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   Set-Content "$dir/config.conf" $cfg -NoNewline
   if (Test-PveTimeUp $dl) { Write-Warning "$Name : the round's time is up; recording the score without running run-all.sh"; Complete-PveLinuxRun $Name 0 $SettleMinutes $Note; return }
   $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($cfg))
+  # The player's forensics answers: rounds/<dir>/answers.json. They go in after the answer script's and before any fix.
+  $ans = '{}'
+  if (Test-Path "$dir/answers.json") {
+    $ans = Get-Content "$dir/answers.json" -Raw
+    if (-not (Test-Json $ans -ErrorAction SilentlyContinue) -or $ans.TrimStart()[0] -ne '{') { throw "$Name : $dir/answers.json is not a JSON object like {`"1`": `"answer`"}; nothing was run" }
+  } else { Write-Warning "$Name : no $dir/answers.json: only the answer script answers the forensics questions" }
+  $fq64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($ans)); $fill = "/home/$TplUser/.cache/fq-fill.py"
+  Write-PveLinuxGuestFile $id $fill ((Get-Content (Join-Path $PveDir 'linux/fq-fill.py') -Raw) -replace "`r", '')
   $t1 = Get-Date
   Set-PvePhase $Name 'run-all.sh --apply (paste 2)'
   # With cpBranch set, paste 2 runs the branch as it is now (fixes made after paste 1 included); the copy from paste 1
@@ -679,7 +690,7 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   $dec = Get-PveB64Decode $id; $sub = if (Test-PveIdBsd $id) { 'cp-linux/freebsd' } else { 'cp-linux' }
   $unpack = if (Test-PveIdBsd $id) { 'tar -xzf .cptk.tgz' } else { "cat .cptk.b64.* | $dec > .cptk.tgz && tar -xzf .cptk.tgz && rm -f .cptk.b64.*" }
   if ($tk) { Set-Content "$dir/toolkit.txt" $tk; $fresh = "cd ~ && $unpack && rm -rf cp-linux && mv $CpDirL cp-linux && " }
-  Start-PveLinuxStudentJob $id run "${fresh}cd ~ && $(Get-PveToolkitIdCmd $id played) && cd ~/cp-linux && echo '$b64' | $dec > /home/$TplUser/$sub/config.conf && { [ ! -f forensics-answer.py ] || sudo -A python3 -I ./forensics-answer.py --apply; } && cd ~/$sub && printf 'APPLY\n' | sudo -A env CP_ASSUME_YES=1 ./run-all.sh --apply"
+  Start-PveLinuxStudentJob $id run "${fresh}cd ~ && $(Get-PveToolkitIdCmd $id played) && cd ~/cp-linux && echo '$b64' | $dec > /home/$TplUser/$sub/config.conf && { [ ! -f forensics-answer.py ] || sudo -A python3 -I ./forensics-answer.py --apply; } && { sudo -A python3 -I $fill '$fq64' /home/$TplUser/Desktop; rm -f $fill; } && cd ~/$sub && printf 'APPLY\n' | sudo -A env CP_ASSUME_YES=1 ./run-all.sh --apply"
   Wait-PveLinuxStudentJob $id run (Get-PveStepMinutes $dl 75) -Soft:($null -ne $dl) | Set-Content "$dir/run.out"
   Save-PveToolkitManifest $dir played { Read-PveLinuxToolkitManifest $id played }
   Set-Content "$dir/run.rc" $PveJobRc['run']   # '' = run-all.sh did not finish (time ran out or the job died)
@@ -687,6 +698,11 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   Complete-PveLinuxRun $Name ([int]((Get-Date) - $t1).TotalSeconds) $SettleMinutes $Note
 }
 
+function Get-PveLinuxAnsweredBy([string]$RunOut) {   # who answered the forensics questions, from fq-fill.py's lines: counts only
+  $o = [ordered]@{ script = 0; same = 0; player = 0; changed = 0; blank = 0 }; $n = 0
+  if (Test-Path $RunOut) { foreach ($m in Select-String -LiteralPath $RunOut -Pattern '^\[fq\] \d+ (script|same|player|changed|blank)\s*$') { $o[$m.Matches[0].Groups[1].Value]++; $n++ } }
+  if ($n) { $o }
+}
 function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 2, [string]$Note = '') {
   # Wait until the score is max or has stood still for $SettleMinutes over at least two scoring passes, collect the run
   # log + coach debug view, append results.ndjson. Each wait presses the engine's own "Score now" (POST /score, a
@@ -751,6 +767,7 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     timings = $timings; errors = $errors.Count; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
     runExit = $(if (Test-Path "$dir/run.rc") { (Get-Content "$dir/run.rc" -Raw).Trim() } else { $null })
   }
+  $fqBy = Get-PveLinuxAnsweredBy "$dir/run.out"; if ($fqBy) { $row.answeredBy = $fqBy }
   Add-PveRoundFields $row $dbg $(if (Test-Path "$dir/toolkit.txt") { "branch $($commit -replace '@[^@]*$')" } else { $CpTarUrl })
   $row | ConvertTo-Json -Compress -Depth 6 | Add-Content $Results
   $v = Get-PveVm $Name; $v.status = 'played'; $v.phase = ''; Save-PveVm $v
