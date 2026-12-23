@@ -86,7 +86,7 @@ Deviations from the original spec are marked **DEVIATION**.
 - **Why:** one predictable knob instead of per-item flags; teams learn to read.
 
 ## D20. What the planted "malware" really is
-- Listeners: `nc -lk <bind_addr> <port>` (no `-e`, never outbound). SUID "shell": a copy of `/bin/true`. PAM hook: `pam_exec.so` running a script that is only `exit 0`, on an `optional` line. LD_PRELOAD: a shared object with no code (`internal/checks/assets/noop.c`). SSH key: 32 random bytes with no private key. Rogue APT source: a `.invalid` URL. Windows Run key / task / WMI consumer / startup file: `exit /b 0` scripts or `cmd /c exit 0`.
+- Listeners: `nc -lk -s <bind_addr> -p <port>` on Linux (both Debian netcats read it; netcat-traditional takes a bare address and port as a random port on every address), `nc -lk <bind_addr> <port>` on FreeBSD (no `-e`, never outbound). SUID "shell": a copy of `/bin/true`. PAM hook: `pam_exec.so` running a script that is only `exit 0`, on an `optional` line. LD_PRELOAD: a shared object with no code (`internal/checks/assets/noop.c`). SSH key: 32 random bytes with no private key. Rogue APT source: a `.invalid` URL. Windows Run key / task / WMI consumer / startup file: `exit /b 0` scripts or `cmd /c exit 0`.
 - **Considered:** real reverse shells bound to loopback (rejected: a practice image gets copied around; nothing on it should be dangerous if it escapes the lab).
 - **`suid.unauthorized` is different:** it sets the SUID bit on a real program (for example `find`). That is a genuine local privilege escalation on the practice VM, as in real rounds; it is a permission misconfiguration, not a payload, and Revert clears it.
 
