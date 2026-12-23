@@ -101,9 +101,9 @@ function Get-BfLabSnapshot([switch]$NoGuest, [switch]$StatusFile) {
     $c = Get-PveCfg
     $node = Invoke-Pve GET "$(Get-PveNodePath)/status"
     $sto = Invoke-Pve GET "$(Get-PveNodePath)/storage/$($c.storage)/status"
-    $DiskLimitGB = if ($c.diskLimitGB) { $c.diskLimitGB } else { 500 }   # pool caps (Ian's colby-limits hookscript): set them in pve.json
-    $RunLimit = if ($c.runningLimit) { $c.runningLimit } else { 3 }   # 3 running VMs, 6 cores / 16 GB each
-    $CoreLimit = if ($c.coreLimit) { $c.coreLimit } else { 18 }; $RamLimitGB = if ($c.ramLimitGB) { $c.ramLimitGB } else { 48 }
+    $DiskLimitGB = if ($c.diskLimitGB) { $c.diskLimitGB } else { 600 }   # pool caps (Ian's colby-limits hookscript): set them in pve.json
+    $RunLimit = if ($c.runningLimit) { $c.runningLimit } else { 3 }   # 3 running VMs per pool: Windows 6 cores / 16 GB each, Linux 4 cores / 6 GB each
+    $CoreLimit = if ($c.coreLimit) { $c.coreLimit } else { 30 }; $RamLimitGB = if ($c.ramLimitGB) { $c.ramLimitGB } else { 66 }
     # Both practice pools: the Windows pool from pve.json plus the Linux one (pve.json "pools" overrides the list).
     $Pools = @(if ($c.pools) { $c.pools } else { $c.pool, 'colby-linux' }) | Select-Object -Unique
     $all = @(Invoke-Pve GET '/cluster/resources')   # everything the token can see: nodes, every VM (any pool or none), storage

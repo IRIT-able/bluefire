@@ -43,9 +43,10 @@ depends on a chat feature or a particular AI product.
 | Script | `pve.ps1` | `pvel.ps1` (loads `pve.ps1`) |
 | ISO / volume prefix | `bf-` | `bfl-` |
 | VM size | 6 cores, 16 GB | 4 cores, 6 GB (`ostype l26`; FreeBSD uses `other`, counted as a Linux slot) |
-| Running at once | 3 | 3 |
+| Running at once | 3 | 3 (so 6 in all: 3 Windows and 3 Linux) |
+| Cores and memory, running VMs of both pools together | 30 cores, 66 GB (67584 MB) = 3 x 6 cores / 16 GB + 3 x 4 cores / 6 GB | same limit, shared |
 | Template ids | in `pve.json` (`templates`) | in `pve.json` (`templates`) |
-| Declared disk | 500 GB for the pool: Windows 11 = 40 GB, Server = 32 GB per template and per clone | Linux templates 25 GB |
+| Declared disk | 600 GB for both pools together: Windows 11 = 40 GB, Server = 32 GB per template and per clone | same limit, shared; 25 GB per template and per clone |
 
 - Limits are enforced by a hookscript on the cluster (`colby-limits`) that the API token cannot read. `pve.json`
   mirrors them (`diskLimitGB`, `coreLimit`, `ramLimitGB`, `runningLimit`) so the scripts stop before the cluster does.

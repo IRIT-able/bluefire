@@ -9,9 +9,9 @@
   "memoryMB": 16384,
   "cores": 6,
   "fullClone": false,
-  "diskLimitGB": 500,
-  "coreLimit": 18,
-  "ramLimitGB": 48,
+  "diskLimitGB": 600,
+  "coreLimit": 30,
+  "ramLimitGB": 66,
   "runningLimit": 3,
   "roundMinutes": 150
 }

@@ -67,4 +67,4 @@ For every PR:
 - Several PRs often touch the same docs. Merge in the order the pipeline agent gives, and check later ones still apply (bluefire #11 went on top of #10 as a clean merge commit).
 - PRs whose branch was rebased can contain copies of already-merged commits. Expect small conflicts (for example `.gitignore`) and keep both sides' lines.
 - Cross-session messages to the pipeline agent show "delivery not confirmed". Put anything important in the PR or in a file as well.
-- Keep the Windows/Linux pool split in mind: up to 3 Windows VMs (16 GB, 6 cores each) and 3 Linux VMs (6 GB, 4 cores each), under a 500 GB disk cap. A hook refuses starts over that cap.
+- Keep the Windows/Linux pool split in mind: up to 3 Windows VMs (16 GB, 6 cores each) and 3 Linux VMs (6 GB, 4 cores each), under caps of 600 GB declared disk, 30 cores and 66 GB RAM. A hook refuses starts over that cap.

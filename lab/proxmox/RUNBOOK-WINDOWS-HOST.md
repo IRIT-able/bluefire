@@ -64,7 +64,8 @@ which give away answers), `lab/proxmox/vms/` (per-VM state with coach passphrase
 
 ## 2. Capacity: 3 at a time, the 2/1 cycle
 
-- The pool hookscript allows **3 running VMs** (`runningLimit`) and caps cores/RAM (`coreLimit`, `ramLimitGB`).
+- The pool hookscript allows **3 running VMs** (`runningLimit`) beside the Linux pool's 3, and caps
+  both pools together at 30 cores, 66 GB RAM and 600 GB declared disk (`coreLimit`, `ramLimitGB`, `diskLimitGB`).
   A 4th start is refused by the cluster. `New-PvePracticeVms` starts only as many builds as the pool has room for
   (`runningLimit`, default 3, less the VMs already running) and starts the rest as those finish. Play at most 3 at once.
 - Alternate the mix so both OSes get coverage. One batch is 2 Server 2022 and 1 Windows 11, the next is
