@@ -3,12 +3,14 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -46,15 +48,55 @@ func (b *FreeBSD) Distro() Distro {
 
 func (b *FreeBSD) ReadFile(p string) ([]byte, error) { return uxReadFile(p) }
 func (b *FreeBSD) WriteFile(p string, data []byte, mode uint32) error {
-	return uxWriteFile(p, data, mode)
+	return bsdUnflagged(p, func() error { return uxWriteFile(p, data, mode) })
 }
-func (b *FreeBSD) Remove(p string) error                { return uxRemove(p) }
+func (b *FreeBSD) Remove(p string) error {
+	return bsdUnflagged(p, func() error { return uxRemove(p) })
+}
 func (b *FreeBSD) RemoveAll(p string) error             { return os.RemoveAll(p) }
 func (b *FreeBSD) MkdirAll(p string, mode uint32) error { return uxMkdirAll(p, mode) }
 func (b *FreeBSD) Stat(p string) (FileInfo, error)      { return uxStat(b, p) }
-func (b *FreeBSD) Chmod(p string, mode uint32) error    { return uxChmod(p, mode) }
-func (b *FreeBSD) Chown(p, user, group string) error    { return uxChown(b, p, user, group) }
-func (b *FreeBSD) List(dir string) ([]string, error)    { return uxList(dir) }
+func (b *FreeBSD) Chmod(p string, mode uint32) error {
+	return bsdUnflagged(p, func() error { return uxChmod(p, mode) })
+}
+func (b *FreeBSD) Chown(p, user, group string) error {
+	return bsdUnflagged(p, func() error { return uxChown(b, p, user, group) })
+}
+func (b *FreeBSD) List(dir string) ([]string, error) { return uxList(dir) }
+
+// bsdImmutable are the chflags(2) flags that stop even root from changing a
+// file: uchg, uappnd, uunlnk, schg, sappnd, sunlnk.
+const bsdImmutable = 0x2 | 0x4 | 0x10 | 0x20000 | 0x40000 | 0x100000
+
+// bsdUnflagged runs change on p. A stock system ships login, su, passwd and a
+// few more with the schg flag, and changing such a file fails with EPERM: then
+// the flags come off, change runs again, and the file gets the same flags back.
+func bsdUnflagged(p string, change func() error) error {
+	err := change()
+	if !errors.Is(err, syscall.EPERM) {
+		return err
+	}
+	if st, lerr := os.Lstat(p); lerr == nil && st.Mode()&os.ModeSymlink != 0 {
+		if target, terr := filepath.EvalSymlinks(p); terr == nil {
+			p = target
+		}
+	}
+	var st syscall.Stat_t
+	if syscall.Lstat(p, &st) != nil || st.Flags&bsdImmutable == 0 {
+		return err
+	}
+	if cerr := syscall.Chflags(p, int(st.Flags&^bsdImmutable)); cerr != nil {
+		return fmt.Errorf("%w (and its flags cannot be cleared: %v)", err, cerr)
+	}
+	err = change()
+	var now syscall.Stat_t
+	if syscall.Lstat(p, &now) == nil {
+		if cerr := syscall.Chflags(p, int(now.Flags|st.Flags&bsdImmutable)); err == nil {
+			err = cerr
+		}
+	}
+	return err
+}
 
 var bsdSkipWalk = map[string]bool{"/proc": true, "/dev": true, "/var/run": true}
 

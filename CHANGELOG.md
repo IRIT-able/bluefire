@@ -4,6 +4,7 @@ This file logs what changed in bluefire: the scoring engine, the check kinds, th
 
 ## Pending (not on main yet)
 
+- (pending) Engine: on FreeBSD the engine can change files that ship with the `schg` flag (`login`, `su`, `passwd` and a few more). It clears the flag, makes the change and sets the flag again. Such a build stopped with "operation not permitted".
 - (pending) Audit check: a Windows audit whose findings list folds repeats into one line with a count is no longer called incomplete. The check now compares the counts in the list with the total the audit prints.
 - (pending) Engine: a Linux service that has only an init script (no unit file) is seen as running under systemd and can be stopped. It always counted as not running, so a build that must keep such a service failed its own state check.
 - (pending) Pipeline: a failed or timed-out build keeps its whole build log in `lab/proxmox/build-failures/` (git-ignored). The message only said "see above", and the log went with the VM.
