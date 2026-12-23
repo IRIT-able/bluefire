@@ -25,6 +25,9 @@ def status(ctx, a):
     try:
         vms, pool = ctx.lab.vms, ctx.lab.pool
         used, other = ctx.lab.disk()
+        hidden = [str(p['pid']) for p in ctx.lab.foreign if p['unknown']]
+        if hidden:
+            warn.append(f"cannot see what PowerShell process {', '.join(hidden)} does: bf starts no step beside it")
         slots = dict(running=ctx.lab.running(), starting=[n for n, _ in ctx.lab.coming()], max=lower(RUNNING_PER_SIDE, cfg.pve.get('runningLimit')))
         disk = dict(usedGb=round(used), shareGb=SIDES[cfg.side].disk_gb, otherPoolGb=other and round(other))
     except BfError as e:                                            # the files on this machine still say a lot
@@ -36,6 +39,8 @@ def status(ctx, a):
         v = dict(name=r['name'], vmid=r['vmid'], scenario=r['scenario'], seed=r['seed'], os=r['os'], state=lab.outcome(r, rows), phase=r['phase'], since=r['phaseAt'] or r['created'],
                  power=None if vms is None else live['status'] if live and live['name'] == r['name'] else 'gone', busy=ctx.lab.busy(r['name']))
         v['next'] = next_step(r, v)
+        if v['busy'] and v['state'] == lab.NOT_STARTED:
+            v['state'] = 'starting'
         out.append(v)
     known = {r['vmid'] for r in lab.records(cfg)}
     others = [dict(vmid=v['vmid'], name=v['name'], power=v['status']) for v in pool.values() if not v['template'] and v['vmid'] not in known]
@@ -67,10 +72,8 @@ def next_step(r, v):
     if r['vmid'] in NEVER_DELETE and v['state'] != 'in a round':
         return f'bf start {n} (replay)'
     if v['state'] == 'in a round':
-        if r['status'] != 'playing':
-            return f'bf start {n}'
-        return f'bf score {n}' if re.search(r'settling|ending the round', ph) else f'bf report {n}'
-    return {'unplayed': f'bf start {n}', 'building': f'bf resume {n}', 'scored': f'bf delete {n}', 'void': f'bf start {n}', 'failed': f'bf delete {n}'}.get(v['state'], '')
+        return f'bf score {n}' if lab.SETTLING.search(ph) or re.search('paste 2', ph, re.I) else f'bf report {n}'
+    return {lab.NOT_STARTED: f'bf start {n}', 'unplayed': f'bf start {n}', 'building': f'bf resume {n}', 'scored': f'bf delete {n}', 'void': f'bf start {n}', 'failed': f'bf delete {n}'}.get(v['state'], '')
 
 
 def watchdog_view(cfg):
@@ -78,8 +81,10 @@ def watchdog_view(cfg):
         s = read_json(os.path.join(cfg.watchdog, 'status.json'))
     except (OSError, ValueError):
         return None
+    if not isinstance(s, dict):
+        return None
     d = dict(mode=s.get('mode'), beatAgeSec=int(time.time() - s['beat']) if isinstance(s.get('beat'), (int, float)) else None,
-             paused=os.path.exists(os.path.join(cfg.watchdog, 'PAUSE')), hold=None, open=len(s.get('open') or []))
+             paused=os.path.exists(os.path.join(cfg.watchdog, 'PAUSE')), hold=None, open=len(s['open']) if isinstance(s.get('open'), (list, dict)) else 0)
     try:
         h = read_json(os.path.join(cfg.watchdog, 'HOLD'))
         if h['until'] > time.time():
@@ -128,7 +133,13 @@ hold-out NAME       before its first round: only its totals will ever be recorde
             if any(r.get('scenario') == n and lab.is_scored(r) for r in rows):
                 raise refused('blind', f'{n} already has a score, so it cannot become held-out')
         return step(ctx, 'holdout', [('blind', unplayed)], actions.ps(cfg, actions.body(cfg, 'holdout', scenario=n)), scenario=n, env=actions.ps_env(cfg))
-    out = [validate(cfg, os.path.join(cfg.scenarios, n + '.yaml'), a.save) | dict(name=n) for n in a.names]
+    keep = a.save and os.path.abspath(os.path.expanduser(a.save))
+    if keep and os.path.exists(keep):
+        raise BfError(USAGE, f'{keep} exists already', 'bf never writes over a file: give another name')
+    log = []
+    out = [validate(cfg, os.path.join(cfg.scenarios, n + '.yaml'), log) | dict(name=n) | ({'saved': keep} if keep else {}) for n in a.names]
+    if keep:
+        write_atomic(keep, '\n'.join(log))
     ok = all(x['ok'] for x in out)
     t = table([[x['name'], 'ok' if x['ok'] else 'NOT OK', 'yes' if x['valid'] else 'NO', x['installers'], 'works' if x['plan'] else 'FAILS'] for x in out], ['scenario', '', 'valid', 'installers', 'plan'])
     return Result(dict(scenarios=out), t + ('' if ok else '\nthe messages are withheld: they name what is planted. --save FILE keeps them for whoever wrote the scenario'), OK if ok else FAILED)
@@ -148,13 +159,13 @@ def list_scenarios(ctx, a):
     return Result(dict(scenarios=out), t or 'none')
 
 
-def validate(cfg, yaml, save=None):
-    """bluefire validate, validate --installers and plan. Their output names checks: it goes nowhere, or into a private file."""
-    log = []
+def validate(cfg, yaml, log=None):
+    """bluefire validate, validate --installers and plan. Their output names checks: it goes nowhere, or into a private file. log: a list that gets it."""
+    log = [] if log is None else log
 
     def ask(*argv):
         rc, out, err = run([cfg.exe, *argv], timeout=120)
-        log.append(f'$ bluefire {argv[0]}\n{out}{err}')
+        log.append(f'$ bluefire {argv[0]} {os.path.basename(yaml)}\n{out}{err}')
         if rc in (124, 127):
             raise BfError(CANNOT_CHECK, f'cannot run {cfg.exe}', 'bf update engine --platform linux')
         return rc
@@ -164,9 +175,6 @@ def validate(cfg, yaml, save=None):
             d['installers'] = {0: 'all there', 3: 'MISSING'}.get(ask('validate', yaml, '--seed', '1', '--installers', os.path.join(cfg.blind, 'installers')), 'not checked')
         d['plan'] = ask('plan', yaml, '--seed', '1') == 0
     d['ok'] = d['valid'] and d['plan'] and d['installers'] != 'MISSING'
-    if save:
-        d['saved'] = os.path.abspath(os.path.expanduser(save))
-        write_atomic(d['saved'], '\n'.join(log))
     return d
 
 
@@ -306,11 +314,20 @@ def doctor(ctx, a):
     return Result(dict(checks=out), table([['ok' if c['ok'] else 'MISSING' if c['needed'] else 'no', c['check'], c['detail']] for c in out], ['', 'check', '']), OK if ok else FAILED)
 
 
+def entry(line):
+    """A line of history.ndjson, or None when it is cut or not one."""
+    try:
+        x = json.loads(line)
+        return x if isinstance(x, dict) and {'at', 'operator', 'code', 'command'} <= set(x) else None
+    except ValueError:
+        return None
+
+
 @command('history', 'look', 'who changed what with bf', arg('--last', type=int, default=30))
 def history(ctx, a):
     try:
         with open(os.path.join(ctx.cfg.state, 'history.ndjson'), encoding='utf-8') as h:
-            out = [json.loads(x) for x in h][-a.last:]
+            out = [x for x in map(entry, h) if x][-a.last:]
     except FileNotFoundError:
         out = []
     return Result(dict(history=out), table([[x['at'], x['operator'], x['code'], 'bf ' + x['command']] for x in out], ['when', 'who', 'exit', 'command']) or 'nothing yet')
@@ -327,6 +344,11 @@ def watch(ctx, a):
 JOB = arg('job', nargs='?', default='last', metavar='JOB|VM', help='default: the newest job')
 
 
+def of_this_machine(cfg, a):
+    """Jobs named x1, x2 ... belong to a machine that is no controller: its own tests. They are not on the other side of ssh."""
+    return cfg.side is None and bool(re.fullmatch(r'x\d+', a.job or ''))
+
+
 @command('jobs', 'jobs', 'running and finished jobs', arg('--all', action='store_true', help='all, not only the last 15'))
 def list_jobs(ctx, a):
     js = [job_view(j) for j in ctx.store.all()]
@@ -335,14 +357,14 @@ def list_jobs(ctx, a):
                                        ['job', 'kind', 'VM', 'state', 'by', 'started', 'why']) or 'no jobs')
 
 
-@command('wait', 'jobs', 'wait for a job; its exit code is the answer', JOB, arg('--minutes', type=float, help='give up after this long (exit 7; the job goes on)'))
+@command('wait', 'jobs', 'wait for a job; its exit code is the answer', JOB, arg('--minutes', type=float, help='give up after this long (exit 7; the job goes on)'), anywhere=of_this_machine)
 def wait(ctx, a):
     """Safe to interrupt and to repeat: the job does not depend on it."""
     return ended(*jobs.follow(ctx.store, ctx.store.find(a.job)['id'], timeout_min=a.minutes))
 
 
 @command('logs', 'jobs', "a job's output", JOB, arg('-f', '--follow', action='store_true', help='keep showing it until the job ends'), arg('--lines', type=int, default=60),
-         arg('--raw', action='store_true', help='the lines withheld from a blind build, once that VM is scored'))
+         arg('--raw', action='store_true', help='the lines withheld from a blind build, once that VM is scored'), anywhere=of_this_machine)
 def logs(ctx, a):
     """A build's log leaves out every line that could name what was planted; the other steps are shown as they are."""
     cfg, j = ctx.cfg, ctx.store.find(a.job)
@@ -364,10 +386,10 @@ def logs(ctx, a):
     return Result(dict(job=job_view(j), lines=lines), '\n'.join(lines))
 
 
-@command('cancel', 'jobs', 'stop a job (the VM stays as it is)', arg('job', metavar='JOB'), changes=True, confirm=lambda a: f'Stop job {a.job}; its VM stays as it is.')
+@command('cancel', 'jobs', 'stop a job (the VM stays as it is)', arg('job', metavar='JOB'), changes=True, anywhere=of_this_machine, confirm=lambda a: f'Stop job {a.job}; its VM stays as it is.')
 def cancel(ctx, a):
     j = ctx.store.find(a.job)
-    if j['operator'] != ctx.operator:
+    if j['operator'] != ctx.operator and ctx.cfg.side:
         ctx.owner.check(ctx.operator)
     if j['state'] in jobs.DONE:
         return Result(dict(job=job_view(j)), f"job {j['id']} has ended already: {j['state']}")

@@ -13,6 +13,7 @@ from .rules import LINUX_CLONE_GB, SIDES, check_name
 
 # The records also hold the coach passphrase and build error text (which names what was planted). Only these fields ever leave this file.
 RECORD_FIELDS = ('name', 'vmid', 'os', 'scenario', 'seed', 'status', 'phase', 'phaseAt', 'created', 'buildMinutes', 'round')
+RECORD_TEXT = ('name', 'os', 'scenario', 'status', 'phase', 'phaseAt', 'created', 'round')
 ROW_FIELDS = ('ts', 'name', 'scenario', 'seed', 'os', 'score', 'max', 'pct', 'points', 'penalties', 'found', 'scored', 'missCount', 'roundKind', 'replay',
               'heldOut', 'void', 'voidReason', 'timeUp', 'roundSec', 'runSec', 'scriptsCommit', 'toolkitCommit', 'overlay', 'auditComplete', 'note')
 
@@ -100,10 +101,12 @@ def record(cfg, name):
             time.sleep(.2)
     else:
         raise BfError(CANNOT_CHECK, f'cannot read the record of {name}')
-    v = {k: raw.get(k) for k in RECORD_FIELDS}
-    v['phase'] = v['phase'] or ''
-    if isinstance(v['vmid'], str) and v['vmid'].isdigit():
+    v = {k: raw.get(k) for k in RECORD_FIELDS} if isinstance(raw, dict) else dict(vmid='')
+    if isinstance(v['vmid'], str) and re.fullmatch('[0-9]{1,9}', v['vmid']):
         v['vmid'] = int(v['vmid'])
+    if not isinstance(v['vmid'], (int, type(None))) or isinstance(v['vmid'], bool) or not all(isinstance(v.get(k), (str, type(None))) for k in RECORD_TEXT):
+        raise BfError(CANNOT_CHECK, f'the record of {name} is not a VM record: a field has the wrong type', f'look at {f}')
+    v['phase'] = v['phase'] or ''
     return v
 
 
@@ -138,12 +141,25 @@ def results(cfg):
                 except ValueError:
                     continue
                 if isinstance(r, dict):
-                    out.append(r)
+                    out.append(tidy(r))
     except FileNotFoundError:
         pass
     except OSError as e:
         raise BfError(CANNOT_CHECK, f'cannot read {cfg.results}: {e.strerror}')
     return out
+
+
+ROW_TEXT = ('ts', 'name', 'scenario', 'os', 'dir', 'note', 'roundKind', 'voidReason', 'scriptsCommit', 'toolkitCommit')
+ROW_NUMBERS = ('score', 'max', 'pct', 'points', 'penalties', 'found', 'scored', 'missCount', 'roundSec', 'runSec')
+
+
+def tidy(row):
+    """A field of the wrong type is as good as missing: one odd line must not stop every command."""
+    for keys, kind in ((ROW_TEXT, str), (ROW_NUMBERS, (int, float)), (('misses',), list), (('auditCoverage',), dict)):
+        for k in keys:
+            if k in row and (not isinstance(row[k], kind) or isinstance(row[k], bool)):
+                row[k] = None
+    return row
 
 
 def is_scored(row):
@@ -161,8 +177,17 @@ def rows_of(rows, rec):
     return [r for r in rows if r.get('name') == rec['name'] and (epoch(r.get('ts')) or 0) >= born - 60]
 
 
+def rows_of_round(rows, folder):
+    """Every row of one round folder, void rows included."""
+    return [r for r in rows if folder and base(r.get('dir')) == base(folder)]
+
+
+SETTLING = re.compile(r'settling|ending the round', re.I)
+NOT_STARTED = 'not started'                 # a start (or replay start) that failed or was stopped: the phase says how far it came
+
+
 def outcome(rec, rows):
-    """Where a VM is, in one word: building, unplayed, in a round, scored, void, failed or unknown."""
+    """Where a VM is, in a word or two: building, unplayed, not started, in a round, scored, void, failed or unknown."""
     st, ph = rec.get('status'), rec.get('phase') or ''
     if st in ('failed', 'timeout'):
         return 'failed'
@@ -173,7 +198,8 @@ def outcome(rec, rows):
     if st == 'ready' and not ph and not mine:
         return 'unplayed'
     if st == 'playing' or not resting:
-        return 'in a round'
+        # The start functions set the phase first and the status last. Until then the record still points at the round before.
+        return NOT_STARTED if st in ('ready', 'played') and not SETTLING.search(ph) else 'in a round'
     if mine and st == 'played':
         return 'scored' if is_scored(mine[-1]) else 'void' if mine[-1].get('void') else 'unknown'
     return 'unknown'

@@ -62,6 +62,12 @@ class Lab:
                 return f"process {p['pid']} (a pipeline step started without bf) is working on it"
         return None
 
+    def check_all_visible(self):
+        """Raises while a PowerShell runs here that nobody can look into: it could be a step on any VM."""
+        p = next((p for p in self.foreign if p['unknown']), None)
+        if p:
+            raise BfError(CANNOT_CHECK, f"process {p['pid']} is a PowerShell whose work cannot be read, so it may be a step on this side", 'let it end or close it, then try again', 'one-step')
+
     def running(self):
         return sorted(v['name'] or f"VM {v['vmid']}" for v in self.pool.values() if v['status'] != 'stopped' and not v['template'])
 
@@ -69,9 +75,13 @@ class Lab:
         """Steps that will take a slot, and disk, but are not up yet: -> [(name, GB still to be declared)]."""
         run_, there, out = set(self.running()), {v['name'] for v in self.pool.values()}, []
         for j in self.store.active():
-            if j['kind'] in ('build', 'resume', 'start', 'power', 'template') and j.get('takesSlot', True) and j.get('vm') not in run_:
-                out.append((j.get('vm') or j.get('scenario') or j['id'], j.get('needGb') or 0 if j.get('vm') not in there else 0))
+            n = j.get('vm') or j.get('template')
+            if j['kind'] in ('build', 'resume', 'start', 'power', 'template', 'finish') and j.get('takesSlot', True) and n not in run_:
+                out.append((n or j.get('scenario') or j['id'], j.get('needGb') or 0 if n not in there else 0))
         for p in self.foreign:
+            if p['template'] and template_vm(self.cfg, p['template']) not in run_:
+                n = template_vm(self.cfg, p['template'])
+                out.append((n, 0 if n in there else template_gb(self.cfg, p['template'])))
             for v in self.records:
                 if v['name'] in p['vms'] and v['name'] not in run_:
                     out.append((v['name'], 0))
@@ -90,6 +100,7 @@ class Lab:
         b = self.busy(name)
         if b:
             raise BfError(LOCKED, f'{name}: {b}', 'bf wait or bf logs follows a job', 'one-step')
+        self.check_all_visible()
 
     def check_match(self, rec):
         """The VM in Proxmox is the one in the record; for everything that changes a VM."""
@@ -104,11 +115,21 @@ class Lab:
     def check_slot(self, name=None):
         if name in self.running():
             return                                                  # it has its slot already
+        self.check_all_visible()
         check_slot(self.running(), [n for n, _ in self.coming()], self.cfg.pve.get('runningLimit'))
 
     def check_disk(self, need):
         used, other = self.disk()
         check_disk(self.cfg.side, used, need, sum(g for _, g in self.coming()), other, self.cfg.pve.get('diskLimitGB'))
+
+
+def template_vm(cfg, os_):
+    """The name New-PveTemplate / New-PveLinuxTemplate gives the VM it installs."""
+    return ('tpl2-' if cfg.side == 'windows' else 'tplL-') + os_
+
+
+def template_gb(cfg, os_):
+    return SIDES[cfg.side].clone_gb.get(os_, 40 if cfg.side == 'windows' else 25)
 
 
 # ---------------------------------------------------------------- the PowerShell of each step
@@ -118,14 +139,16 @@ def q(name):
 
 def ps(cfg, body):
     """The command line of a step: pwsh -Command '. ./lab/proxmox/pve.ps1; ...', the form the runbook and the watchdog know."""
-    load = f"$PSStyle.OutputRendering = 'PlainText'; . ./lab/proxmox/{SIDES[cfg.side].script}; $RepoDir = $env:BF_BLIND; $BfExe = $env:BF_EXE; "
+    # A branch somebody asked for is played, also on FreeBSD, where pve.json's cpBranchBsd would win over the variable.
+    own = "if ($env:BF_TOOLKITBRANCH) { function Get-PveCpBranch([switch]$Bsd) { $env:BF_TOOLKITBRANCH } }; " if cfg.side == 'linux' else ''
+    load = f"$PSStyle.OutputRendering = 'PlainText'; . ./lab/proxmox/{SIDES[cfg.side].script}; $RepoDir = $env:BF_BLIND; $BfExe = $env:BF_EXE; " + own
     return ['pwsh', '-NoProfile', '-NonInteractive', '-Command', load + body]
 
 
 def ps_env(cfg, extra=None, toolkit=None):
     env = dict(BF_BLIND=cfg.blind, BF_EXE=cfg.exe)
     if toolkit:
-        env.update({'BFL_CPBRANCH': toolkit} if cfg.side == 'linux' else {'BF_CPZIP': f'{TOOLKIT_REPO}/{toolkit}.zip'})
+        env.update({'BFL_CPBRANCH': toolkit, 'BF_TOOLKITBRANCH': toolkit} if cfg.side == 'linux' else {'BF_CPZIP': f'{TOOLKIT_REPO}/{toolkit}.zip'})
     return {**env, **(extra or {})}
 
 
@@ -268,7 +291,7 @@ def finish(cfg, j, code):
         if code == 0 and r and r['status'] == 'playing':
             d = r['round']
             return 'done', OK, dict(round=lab.base(d), folder=d, audit=audit_line(d), **({'timeUp': True} if 'ran out' in r['phase'] else {})), ''
-        return 'failed', FAILED, res, 'the round did not start (see the log); start it again, or bf void'
+        return 'failed', FAILED, res, 'the round did not start (see the log): bf start tries again, bf void gives up. There is nothing to score'
     if kind in ('run', 'score'):
         t0 = (epoch(j['started']) or 0) - 2
         new = [r for r in lab.results(cfg) if r.get('name') == name and (epoch(r.get('ts')) or 0) >= t0]
@@ -296,7 +319,7 @@ def audit_line(folder):
         with open(os.path.join(folder, 'audit-check.json'), encoding='utf-8-sig') as f:
             c = json.load(f)
         return {k: c.get(k) for k in ('complete', 'run', 'expected', 'p1', 'p2', 'p3', 'why') if c.get(k) is not None}
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
 
 
@@ -322,6 +345,13 @@ def check_branch(name):
     return name
 
 
+def usual_toolkit(cfg, vm):
+    """The branch from bf.json, or None: the pipeline scripts choose. They have their own setting for FreeBSD."""
+    if not cfg.toolkit_branch or (cfg.pve.get('cpBranchBsd') and str((lab.record(cfg, vm) or {}).get('os')).startswith('freebsd')):
+        return None
+    return check_branch(cfg.toolkit_branch)
+
+
 def keep_toolkit(cfg, vm, branch):
     f = os.path.join(cfg.state, 'toolkit', check_name(vm))
     if branch:
@@ -334,6 +364,7 @@ def toolkit_of(cfg, vm):
     """The toolkit branch of this VM's round: paste 2 must use the one paste 1 used."""
     try:
         with open(os.path.join(cfg.state, 'toolkit', check_name(vm)), encoding='utf-8') as h:
-            return h.read().strip() or None
+            kept = h.read().strip()
     except OSError:
-        return cfg.toolkit_branch
+        return usual_toolkit(cfg, vm)
+    return check_branch(kept) if kept else None

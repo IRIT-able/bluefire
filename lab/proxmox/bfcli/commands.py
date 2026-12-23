@@ -8,7 +8,7 @@ import re
 import shlex
 
 from . import actions, blind, jobs, lab
-from .core import BfError, CANNOT_CHECK, FAILED, OK, STILL_RUNNING, credentials, run
+from .core import BfError, CANNOT_CHECK, FAILED, OK, STILL_RUNNING, credentials, halfway, run
 from .rules import check_untouched
 
 
@@ -85,10 +85,14 @@ def step(ctx, kind, checks, argv, vm=None, vmid=None, env=None, wait=True, ask=N
             before()
         j = ctx.store.create(kind=kind, side=cfg.side, vm=vm, vmid=vmid, operator=ctx.operator, argv=argv, env=env or {}, cwd=cwd or cfg.checkout,
                              minutes=actions.MINUTES.get(kind, 30), **extra)
-    j = ctx.store.launch(j)
-    if not wait:
-        return Result(dict(job=job_view(j)), f"started job {j['id']}: {kind} {vm or extra.get('about') or ''}\n  bf wait {j['id']}      wait for its end\n  bf logs {j['id']} -f   watch it")
-    return ended(*jobs.follow(ctx.store, j['id'], out=None if a.json else lambda x: print(x, flush=True)))
+    ctx.note_start(j['id'])
+    try:
+        j = ctx.store.launch(j)
+        if not wait:
+            return Result(dict(job=job_view(j)), f"started job {j['id']}: {kind} {vm or extra.get('about') or ''}\n  bf wait {j['id']}      wait for its end\n  bf logs {j['id']} -f   watch it")
+        return ended(*jobs.follow(ctx.store, j['id'], out=None if a.json else lambda x: print(x, flush=True)))
+    except BfError as e:
+        raise halfway(e, f"job {j['id']} was started") from None
 
 
 def ended(j, in_time=True):

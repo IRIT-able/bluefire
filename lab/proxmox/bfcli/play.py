@@ -31,7 +31,9 @@ Refused: public scenarios, a fourth running VM, more disk than this side's share
     if a.wait:
         from . import jobs
         out = [ended(*jobs.follow(ctx.store, r.data['job']['id'])) if r.data.get('job') else r for r in out]
-    return Result(dict(builds=[r.data for r in out]), '\n'.join(r.text for r in out), next((r.code for r in out if r.code), OK))
+    code = next((r.code for r in out if r.code), OK)
+    # Codes 2 to 6 say that nothing was changed: that is not so when one of them did start.
+    return Result(dict(builds=[r.data for r in out]), '\n'.join(r.text for r in out), FAILED if code and any(r.data.get('job') for r in out) else code)
 
 
 def build_one(ctx, scenario, seed, wait):
@@ -71,23 +73,25 @@ not printed before the round is scored. --save FILE keeps it for somebody who do
     if os.path.exists(f):
         raise BfError(USAGE, f'{f} exists already')
     write_atomic(f, '')                                             # made with mode 600 before anything is in it
-    look_inside(ctx, 'buildlog', a.vm, env={'BF_OUT': f}, save=True)
+    try:
+        look_inside(ctx, 'buildlog', a.vm, env={'BF_OUT': f}, save=True)
+    except BaseException:
+        os.unlink(f)                                                # an empty file would stop the next try
+        raise
     return Result(dict(vm=a.vm, saved=f, bytes=os.path.getsize(f)), f'saved {f} (private). Whoever reads it can no longer play this scenario blind')
 
 
 @command('start', 'round', '2. start the round: revert, boot, press Start, forensics report, deep audit', VM, arg('--toolkit', metavar='BRANCH', help='toolkit branch to play (bf run then uses it too)'), WAIT, changes=True)
 def start(ctx, a):
     """Reverts to 'practice', boots, presses Start and runs paste 1: the toolkit's read-only reports. The round's clock runs from here (150 min).
-Also starts a replay. When it is done: bf report VM, write the config, bf run VM CONFIG."""
+Also starts a replay, and tries again after a start that failed or was cancelled. When it is done: bf report VM, write the config, bf run VM CONFIG."""
     cfg = ctx.cfg
-    tk = actions.check_branch(a.toolkit) if a.toolkit else cfg.toolkit_branch
+    tk = actions.check_branch(a.toolkit) if a.toolkit else actions.usual_toolkit(cfg, a.vm)
 
     def state():
         rec = lab.need_record(cfg, a.vm)
         if rec['status'] not in ('ready', 'played'):
             raise BfError(USAGE, f"{a.vm} is {rec['status']}, not ready", 'a round is open: finish it (bf run, bf score) or end it (bf void)' if rec['status'] == 'playing' else '')
-        if rec['status'] == 'played' and lab.outcome(rec, lab.results(cfg)) == 'in a round':
-            raise BfError(USAGE, f"the last round of {a.vm} is not settled ({rec['phase']})", 'bf score records it, bf void ends it')
     return vm_step(ctx, 'start', a.vm, [('one-step', state), ('protected', lambda: replay_only(ctx, a.vm)), ('slots', ctx.lab_check('check_slot', a.vm))], toolkit=tk, wait=a.wait,
                    before=lambda: actions.keep_toolkit(cfg, a.vm, tk))
 
@@ -181,7 +185,7 @@ Exit 8 when the round ends as void (the scoring program is gone)."""
     lab.need_record(cfg, a.vm)
     f, kept = save_config(cfg, a.vm, a.config), False
     try:
-        r = vm_step(ctx, 'run', a.vm, [('one-step', lambda: need_open(cfg, a.vm)), ('config', lambda: check_config(cfg, f))], env=dict(BF_CONF=f, BF_NOTE=a.note), toolkit=actions.toolkit_of(cfg, a.vm), wait=a.wait)
+        r = vm_step(ctx, 'run', a.vm, [('one-step', lambda: need_before_paste_2(cfg, a.vm)), ('config', lambda: check_config(cfg, f))], env=dict(BF_CONF=f, BF_NOTE=a.note), toolkit=actions.toolkit_of(cfg, a.vm), wait=a.wait)
         kept = not a.dry_run
         return r
     finally:
@@ -196,23 +200,40 @@ def need_open(cfg, vm):
     return rec
 
 
-@command('score', 'round', '   collect the score again when bf run was interrupted', VM, NOTE, arg('--again', action='store_true', help='also when this round has a row already (adds a second one)'), WAIT, changes=True)
+def need_before_paste_2(cfg, vm):
+    rec = need_open(cfg, vm)
+    if re.search(r'paste 2', rec['phase'], re.I) or lab.SETTLING.search(rec['phase']):
+        raise refused('one-step', f"the fixes of {vm} have run or are running already (its phase is '{rec['phase']}'); they never run twice in a round", f'bf score {vm} collects the score')
+    need_no_row(cfg, rec)
+
+
+def need_no_row(cfg, rec):
+    """One row per round, ever. A void round stays void: its scenario was not played."""
+    rows = lab.rows_of_round(lab.results(cfg), rec['round'])
+    if rows:
+        raise BfError(USAGE, f"the round {lab.base(rec['round'])} {'ended as void' if rows[-1].get('void') else 'has its row'} already", 'bf results shows it; bf start plays the VM again')
+
+
+@command('score', 'round', '   collect the score when bf run was interrupted', VM, NOTE, WAIT, changes=True)
 def score(ctx, a):
-    """Settles, ends the round and writes its row, without running the fixes again."""
+    """Settles, ends the round and writes its row, without running the fixes again. Only for an open round that has no row yet: a second
+row, a row for a void round, or a row after a start that failed would be a false score."""
     cfg = ctx.cfg
 
     def state():
         rec = lab.need_record(cfg, a.vm)
         if not rec['round'] or rec['status'] not in ('playing', 'played'):
             raise BfError(USAGE, f'{a.vm} has no round to score', f'bf start {a.vm}')
-        if blind.scored_round(lab.results(cfg), rec['round']) and not a.again:
-            raise BfError(USAGE, 'this round has its score already', 'bf results; --again collects it once more')
+        need_no_row(cfg, rec)
+        # Only a finished start sets 'playing'. In a VM that is 'played', any other phase means that the image was reverted since.
+        if rec['status'] == 'played' and rec['phase'] and not lab.SETTLING.search(rec['phase']):
+            raise BfError(USAGE, f"{a.vm} has no open round: its last start did not finish, or the round is void ({rec['phase']})", f'bf start {a.vm}')
     return vm_step(ctx, 'score', a.vm, [('one-step', state)], env=dict(BF_NOTE=a.note), toolkit=actions.toolkit_of(cfg, a.vm), wait=a.wait)
 
 
 @command('void', 'round', '   end a round without a score', VM, arg('--reason', required=True), changes=True, confirm=lambda a: f'End the open round of {a.vm} as void: it will never have a score.')
 def void(ctx, a):
-    """For a round that cannot be scored. Writes a row with void: true and the reason, as the pipeline does when the scoring program is lost.
+    """For a round that cannot be scored, or a start that failed. Writes a row with void: true and the reason, as the pipeline does when the scoring program is lost.
 Nothing counts it, and its scenario still counts as unplayed."""
     cfg = ctx.cfg
     if not a.reason.strip():
@@ -222,11 +243,20 @@ Nothing counts it, and its scenario still counts as unplayed."""
 
     def state():
         st = lab.outcome(lab.need_record(cfg, a.vm), lab.results(cfg))
-        if st != 'in a round':
+        if st not in ('in a round', lab.NOT_STARTED):
             raise BfError(USAGE, f'{a.vm} is {st}: there is no open round to end')
-        if d and os.path.exists(os.path.join(d, 'score.json')):
-            raise refused('void', 'this round has a score, so it cannot be called void', f'bf score {a.vm} writes its row')
+        if d and os.path.exists(os.path.join(d, 'score.json')) and not engine_gone(ctx, a.vm):
+            raise refused('void', 'this round has a score, so it cannot be called void', f'bf score {a.vm} writes its row. When the scoring program is gone, bf void works')
     return vm_step(ctx, 'void', a.vm, [('void', state)], needs_live=False, env=dict(BF_NOTE=' '.join(a.reason.split()), BF_DIR=d), ask=question(a))
+
+
+def engine_gone(ctx, vm):
+    """True only when the VM itself says that the scoring program does not answer and its file or service is gone, or the VM is gone.
+    Then nobody can write the row any more, and only void frees the VM."""
+    if ctx.lab.pve.live(lab.need_record(ctx.cfg, vm)['vmid']) is None:
+        return True
+    d = look_inside(ctx, 'engine', vm)
+    return d.get('answers') is False and bool(d.get('service')) and (d.get('file') is False or str(d['service']).lower() not in ('running', 'startpending', 'active', 'activating', 'reloading'))
 
 
 @command('engine', 'round', '   is the scoring program in the VM still there and answering', VM)
@@ -250,7 +280,7 @@ Linux and FreeBSD rounds play a branch instead: bf start VM --toolkit BRANCH."""
 
 @command('reaudit', 'round', '   run the deep audit (or the forensics report) again in an open round', VM, arg('what', nargs='?', choices=['deep', 'forensics'], default='deep'), WAIT, changes=True)
 def reaudit(ctx, a):
-    """For a fix copied in with bf overlay. Saves audit-rerun.txt (or forensics-rerun.txt) in the round folder: bf report VM rerun"""
+    """For a fix copied in with bf overlay. Saves audit-rerun.txt (or forensics-rerun.txt) in the round folder: bf report VM rerun (the newer of the two)"""
     if a.what == 'forensics' and ctx.cfg.side != 'windows':
         raise BfError(USAGE, 'the forensics report alone is for Windows; the deep audit covers Linux and FreeBSD')
     return vm_step(ctx, 'reaudit', a.vm, [('one-step', lambda: need_open(ctx.cfg, a.vm))], body=dict(what=a.what), toolkit=actions.toolkit_of(ctx.cfg, a.vm), wait=a.wait)
@@ -388,8 +418,8 @@ def rollback(ctx, a):
             raise BfError(NOT_FOUND, f"{a.vm} has no snapshot {a.to} (it has {', '.join(names) or 'none'})")
         check_replay_snapshot(rec['vmid'], names)
         st = lab.outcome(rec, lab.results(cfg))
-        if st in ('in a round', 'building'):
-            raise refused('one-step', f'{a.vm} is {st}', 'end the round first: bf score or bf void')
+        if st in ('in a round', 'building', lab.NOT_STARTED):
+            raise refused('one-step', f'{a.vm} is {st}', 'bf start goes back by itself; or end the round first: bf score or bf void')
     return vm_step(ctx, 'rollback', a.vm, [('protected', state)], body=dict(snapshot=a.to), ask=question(a))
 
 
@@ -398,7 +428,7 @@ def power(ctx, a):
     """off frees the slot of a scored VM. While a round is open or a build runs it needs --yes. on needs a free slot."""
     on, st = a.what == 'on', lab.outcome(lab.need_record(ctx.cfg, a.vm), lab.results(ctx.cfg))
     checks = [('protected', lambda: replay_only(ctx, a.vm)), ('slots', ctx.lab_check('check_slot', a.vm))] if on else []
-    return vm_step(ctx, 'power', a.vm, checks, body=dict(on=on, hard=a.hard), takesSlot=on, ask=f'{a.vm} is {st}: switching it off spoils that.' if not on and st in ('in a round', 'building') else None)
+    return vm_step(ctx, 'power', a.vm, checks, body=dict(on=on, hard=a.hard), takesSlot=on, ask=f'{a.vm} is {st}: switching it off spoils that.' if not on and st in ('in a round', 'building', lab.NOT_STARTED) else None)
 
 
 @command('guest', 'vm', 'run a script inside a VM and show its output, after its score', VM, arg('script', metavar='FILE', help='PowerShell (Windows) or bash; - reads standard input'), arg('--seconds', type=int, default=60), changes=True, sends='script')
@@ -409,7 +439,7 @@ def guest(ctx, a):
     def scored():
         rec, rows = lab.need_record(cfg, a.vm), lab.results(cfg)
         if not blind.vm_scored(cfg, rec, rows) or lab.outcome(rec, rows) != 'scored':
-            raise refused('blind', f'{a.vm} has no scored round, has a round open, or its scenario is held-out: a script inside it could show answers')
+            raise refused('blind', f'{a.vm} has no scored round, its scenario is being played, or it is held-out: a script inside it could show answers')
     if not 1 <= a.seconds <= 1500:
         raise BfError(USAGE, '--seconds is 1 to 1500')
     text = read_text(a.script)
@@ -432,7 +462,12 @@ bf never deletes a template."""
         d = [dict(os=k, vmid=v, state=s) for s, m in (('in use', 'templates'), ('being installed', 'newTemplates')) for k, v in (cfg.pve.get(m) or {}).items()]
         return Result(dict(templates=d), table([[x['os'], x['vmid'], x['state']] for x in d], ['os', 'VM', '']))
     check_name(a.os or '', 'os')
+    name, gb = actions.template_vm(cfg, a.os), actions.template_gb(cfg, a.os)
     if a.action == 'finish':
-        return step(ctx, 'finish', [], actions.ps(cfg, actions.body(cfg, 'finish', os=a.os)), env=actions.ps_env(cfg), wait=a.wait, about=a.os)
-    gb = SIDES[cfg.side].clone_gb.get(a.os, 40 if cfg.side == 'windows' else 25)
-    return step(ctx, 'template', [('slots', ctx.lab_check('check_slot')), ('disk', ctx.lab_check('check_disk', gb))], actions.ps(cfg, actions.body(cfg, 'template', os=a.os)), env=actions.ps_env(cfg), wait=a.wait, needGb=gb, about=a.os)
+        def installing():
+            v = ctx.lab.vms.get((cfg.pve.get('newTemplates') or {}).get(a.os))
+            if not v or v['name'] != name or v['pool'] != SIDES[cfg.side].pool:
+                raise BfError(NOT_FOUND, f'no {a.os} template is being installed on this side', f'bf template new {a.os}')
+        # It may switch the VM on to check it, so it needs a slot unless the VM has one already.
+        return step(ctx, 'finish', [('pools', installing), ('slots', ctx.lab_check('check_slot', name))], actions.ps(cfg, actions.body(cfg, 'finish', os=a.os)), env=actions.ps_env(cfg), wait=a.wait, about=a.os, template=name)
+    return step(ctx, 'template', [('slots', ctx.lab_check('check_slot')), ('disk', ctx.lab_check('check_disk', gb))], actions.ps(cfg, actions.body(cfg, 'template', os=a.os)), env=actions.ps_env(cfg), wait=a.wait, needGb=gb, about=a.os, template=name)

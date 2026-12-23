@@ -13,14 +13,14 @@ import sys
 import time
 
 from . import blind
-from .core import BfError, CANNOT_CHECK, FAILED, NOT_FOUND, OK, append_line, credentials, epoch, file_lock, read_json, utc, write_atomic
+from .core import BfError, CANNOT_CHECK, FAILED, NOT_FOUND, OK, append_line, credentials, epoch, file_lock, halfway, read_json, utc, write_atomic
 
 DONE = ('done', 'failed', 'void', 'cancelled', 'timeout', 'lost')
 
 
 # ---------------------------------------------------------------- processes
 def processes():
-    """This machine's processes: pid -> dict(pid, ppid, comm, cmd, start). Empty where there is no /proc."""
+    """This machine's processes: pid -> dict(pid, ppid, comm, argv, cmd, start). Empty where there is no /proc."""
     out = {}
     try:
         with open('/proc/stat') as h:
@@ -35,12 +35,12 @@ def processes():
             with open(f'/proc/{d}/stat') as h:
                 s = h.read()
             with open(f'/proc/{d}/cmdline', 'rb') as h:
-                cmd = h.read().replace(b'\0', b' ').decode('utf-8', 'replace').strip()
+                argv = h.read().rstrip(b'\0').decode('utf-8', 'replace').split('\0')
         except OSError:
             continue
         f = s[s.rindex(')') + 2:].split()
         if f[0] != 'Z':
-            out[int(d)] = dict(pid=int(d), ppid=int(f[1]), comm=s[s.index('(') + 1:s.rindex(')')], cmd=cmd, ticks=int(f[19]), start=boot + int(f[19]) / tick)
+            out[int(d)] = dict(pid=int(d), ppid=int(f[1]), comm=s[s.index('(') + 1:s.rindex(')')], argv=argv, cmd=' '.join(argv).strip(), ticks=int(f[19]), start=boot + int(f[19]) / tick)
     return out
 
 
@@ -57,35 +57,77 @@ def alive(job, procs):
     return bool(p) and p['ticks'] == job.get('ticks')
 
 
-def script_text(cmd):
-    """The small .ps1 a command line names, to look for VM names in it: the agents run their own scripts from ~/logs."""
-    m = re.search(r'(?:^|\s)((?:~|/)\S+\.ps1)(?:\s|$)', cmd)
-    f = os.path.expanduser(m.group(1)) if m else ''
+# Only looking, or a test: a question of bf build-log or bf engine, the dashboard's pusher, somebody's live screen.
+LIBRARIES = ('pve.ps1', 'pvel.ps1')
+LOOKERS = ('push.ps1', 'watch.ps1', 'snapshot.ps1')
+SCRIPT = r"""("[^"\n]*?\.ps1"|'[^'\n]*?\.ps1'|[^\s'"`;|&(){}=,]+\.ps1)(?![\w.-])"""
+DEEPER = re.compile(r"(?:^|[\s;(])(?:\.|&|-File)\s+\(?\s*(?:Join-Path\s+\S+\s+)?" + SCRIPT, re.M | re.I)
+
+
+def find_script(name, dirs):
+    """The file a PowerShell command line means, or None. ~ and $HOME are this account's; anything else with a $ is not guessed."""
+    f = re.sub(r'^(?:~|\$HOME|\$\{HOME\}|\$env:HOME|\$\{env:HOME\})(?=/)', lambda _: os.path.expanduser('~'), name.strip('\'"').replace('\\', '/'), flags=re.I)
+    f = re.sub(r'^\$PSScriptRoot/', '', f, flags=re.I)
+    return next((x for x in (os.path.normpath(os.path.join(d, f)) for d in dirs if d or os.path.isabs(f)) if os.path.isfile(x)), None)
+
+
+def what_it_runs(p):
+    """-> (everything readable about what a pwsh process does: its command line and the scripts it runs, can some of it not be read,
+    is it one that only looks). A script is looked up from the process's own folder, as PowerShell does."""
+    args = p['argv'][1:]
+    text, opts = ' '.join(args), [a.lower() for a in args if a.startswith('-')]
+    if "'bf-look'" in text:
+        return text, False, True
+    first = None if any(re.fullmatch(r'-c\w*', o) for o in opts[:6]) else next((a for a in args if a.lower().endswith('.ps1') and not a.startswith('-')), None)
+    hidden = any(re.fullmatch(r'-e|-ec|-en\w*', o) for o in opts) or '-' in args or not (first or any(re.fullmatch(r'-c\w*|-f\w*', o) for o in opts))
     try:
-        if f and os.path.getsize(f) < 65536:
-            with open(f, encoding='utf-8', errors='replace') as h:
-                return h.read()
+        cwd = os.readlink(f"/proc/{p['pid']}/cwd")
     except OSError:
-        pass
-    return ''
+        cwd = None
+    dirs = [cwd] + [os.path.join(cwd or '/', os.path.expanduser(d.strip('\'"').replace('$HOME', '~'))) for d in re.findall(r'(?:^|[;\s])(?:cd|sl|chdir|pushd|Set-Location)\s+([^\s;]+)', text, re.I)]
+    todo, seen = [(first, dirs)] if first else [(m, dirs) for m in re.findall(SCRIPT, text)], set()
+    if first and os.path.basename(first) in LOOKERS:
+        return text, False, True
+    while todo:
+        name, where = todo.pop()
+        if re.split(r'[\\/]', name.strip('\'"'))[-1] in LIBRARIES + LOOKERS:
+            continue
+        f = find_script(name, where)
+        if f in seen:
+            continue
+        seen.add(f)
+        try:
+            if f is None or os.path.getsize(f) > 262144 or len(seen) > 20:
+                raise OSError
+            with open(f, encoding='utf-8', errors='replace') as h:
+                more = h.read()
+        except OSError:
+            hidden = True
+            continue
+        if first and name == first and re.search(r'/tests/[^/]+$', f):              # the pipeline's own tests play made-up rounds
+            return text, False, True
+        text += '\n' + more
+        todo += [(m, [os.path.dirname(f), *where]) for m in DEEPER.findall(more)]
+    return text, hidden, False
 
 
 def foreign_steps(store, vm_names, scenarios, procs=None):
-    """Pipeline steps that bf did not start (an agent's own pwsh commands): [{pid, start, vms, scenarios}]."""
+    """Pipeline steps that bf did not start (an agent's own pwsh commands): [{pid, start, vms, scenarios, template, unknown}].
+    unknown: a PowerShell whose work cannot be read and that names no VM. It may be anything, so no step starts beside it."""
     procs = processes() if procs is None else procs
     ours = {j['pid'] for j in store.active(procs)}
     out = []
     for p in procs.values():
         if p['comm'] != 'pwsh' or ours & set(above(procs, p['pid'])):
             continue
-        # Only looking: a question of bf build-log or bf engine, the dashboard's pusher, somebody's live screen.
-        if "'bf-look'" in p['cmd'] or re.search(r'[/\s](push|watch|snapshot)\.ps1(\s|$)', p['cmd']):
+        text, hidden, looks = what_it_runs(p)
+        if looks:
             continue
-        text = p['cmd'] + ' ' + script_text(p['cmd'])
         vms = [n for n in vm_names if re.search(r'(?<![\w-])' + re.escape(n) + r'(?![\w-])', text)]
         sc = [n for n in scenarios if re.search(r'(?<![\w-])' + re.escape(n) + r'(?![\w-])', text)]
-        if vms or sc or re.search(r'(New|Start|Invoke|Complete|Resume)-Pve', text):
-            out.append(dict(pid=p['pid'], start=p['start'], vms=vms, scenarios=sc))
+        tpl = re.findall(r'(?:New|Complete)-Pve(?:Linux)?Template\s+[\'"]?(\w+)', text)
+        if vms or sc or tpl or hidden or re.search(r'(New|Start|Invoke|Complete|Resume)-Pve', text):
+            out.append(dict(pid=p['pid'], start=p['start'], vms=vms, scenarios=sc, template=tpl[0] if tpl else None, unknown=hidden and not (vms or sc or tpl)))
     return out
 
 
@@ -107,6 +149,8 @@ class Store:
             raise BfError(NOT_FOUND, f'no job {jid}', 'bf jobs lists them') from None
         except (OSError, ValueError):
             raise BfError(CANNOT_CHECK, f'cannot read the record of job {jid}') from None
+        if not isinstance(j, dict) or any(not isinstance(j.get(k), str) for k in ('id', 'kind', 'state', 'operator', 'created')):
+            raise BfError(CANNOT_CHECK, f'the record of job {jid} is damaged', f'look at {self.path(jid)}')
         if j['state'] not in DONE:
             procs = processes() if procs is None else procs
             fresh = not j.get('pid') and time.time() - (epoch(j['created']) or 0) < 30
@@ -173,7 +217,10 @@ class Store:
             return j
         os.kill(j['pid'], signal.SIGTERM)
         for _ in range(100):
-            j = self.get(j['id'])
+            try:
+                j = self.get(j['id'])
+            except BfError as e:
+                raise halfway(e, f"job {j['id']} was told to stop") from None
             if j['state'] in DONE:
                 return j
             time.sleep(.1)
@@ -211,6 +258,8 @@ def supervise(store, jid, finish):
     log, private, code = store.path(jid, 'log'), store.path(jid, 'private'), 1
     try:
         env = {**os.environ, **credentials(), **(j.get('env') or {})}         # the credentials are never written into the job's record
+        if j['kind'] == 'test':                                     # the tests make up their own Proxmox: they never get the real one
+            env = {k: v for k, v in env.items() if not k.startswith('PVE_')}
         child = subprocess.Popen(j['argv'], cwd=j['cwd'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, encoding='utf-8', errors='replace', start_new_session=True)
         signal.alarm(int(j['minutes'] * 60))

@@ -10,7 +10,7 @@ import time
 
 from . import actions, publish, remote
 from .commands import Result, WAIT, arg, command, pwsh_env, question, step
-from .core import BfError, CANNOT_CHECK, FAILED, LOCKED, NOT_FOUND, OK, REFUSED, USAGE, epoch, read_json, run
+from .core import BfError, CANNOT_CHECK, FAILED, LOCKED, NOT_FOUND, OK, REFUSED, USAGE, epoch, halfway, read_json, run
 from .look import watchdog_view
 
 
@@ -94,6 +94,7 @@ switches the watchdog's repairs on again; it is refused while another operator h
 @command('hold-slots', 'who', 'tell the watchdog that slots stay empty on purpose', arg('why', help="the reason, or 'off' to end it"), arg('minutes', nargs='?', type=int, default=60), changes=True)
 def hold_slots(ctx, a):
     argv = [os.path.join(ctx.cfg.watchdog, 'hold-slots')] + (['off'] if a.why == 'off' else [a.why, str(a.minutes)])
+    ctx.owner.check(ctx.operator)
     if a.dry_run:
         return would_run(argv)
     rc, out, err = run(argv, timeout=30)
@@ -125,6 +126,7 @@ def watchdog(ctx, a):
         by_stop = False
     if by_stop:
         raise BfError(LOCKED, 'the agent was stopped on purpose, and that keeps the repairs paused', 'bf agent start ends both', 'owner')
+    ctx.owner.check(ctx.operator)
     if not a.dry_run:
         if a.action == 'pause':
             open(f, 'a').close()
@@ -144,18 +146,34 @@ def crew(ctx, *argv):
     return rc, (out + err).strip()
 
 
-def both_sides(ctx, argv):
-    """The same command on both controllers; stops at the first that fails."""
+def both_sides(ctx, argv, changes=True, done=''):
+    """The same command on both controllers; stops at the first that fails. done: what was changed before this, if anything."""
     out = {}
     for s in ('windows', 'linux'):
-        code, text = remote.call(ctx.cfg, s, argv + ['--json', '--as', ctx.operator], capture=True)
+        try:
+            code, text = remote.call(ctx.cfg, s, [argv[0], '--json', '--as', ctx.operator, *argv[1:]], capture=True, changes=changes)
+        except BfError as e:
+            raise halfway(e, done) if done else e
         try:
             out[s] = json.loads(text)
         except ValueError:
             out[s] = dict(error=dict(message=text[-300:]))
         if code:
-            raise BfError(code if code < 9 else FAILED, f"{s}: {(out[s].get('error') or {}).get('message') or out[s].get('output') or 'failed'}", 'the steps after this one were not taken; the same command can be run again')
+            e = BfError(code if 0 < code < 9 else FAILED, f"{s}: {(out[s].get('error') or {}).get('message') or out[s].get('output') or 'failed'}", 'the steps after this one were not taken; the same command goes on from there')
+            raise halfway(e, done) if done else e
+        if changes:
+            done = done or f"bf {' '.join(argv[:2])} is done on the {s} side"
     return out
+
+
+def in_the_way(ctx, allowed):
+    """Raises when a side is held by somebody else than the agent or the allowed operator: asked before anything is changed."""
+    for s, d in both_sides(ctx, ['owner'], changes=False).items():
+        h = d.get('owner') or {}
+        if h.get('how') == 'unknown':
+            raise BfError(CANNOT_CHECK, f"{s}: {h.get('why')}", 'nothing was changed', 'owner')
+        if h.get('claim') not in (None, 'claude', *allowed):
+            raise BfError(LOCKED, f"the {s} side is held by {h['claim']}", f"nothing was changed. {h['claim']} lets go with: bf release --side {s}", 'owner')
 
 
 @command('takeover', 'who', 'Grok (or a person) takes the pipeline from Claude', arg('--reason', required=True), arg('--check', action='store_true', help='only look: what is in the way'),
@@ -163,23 +181,26 @@ def both_sides(ctx, argv):
          confirm=lambda a: 'Stop the Claude agents on both controllers and make Grok the owner of the pipeline.')
 def takeover(ctx, a):
     """Runs on the grok-crew machine, by a person (crew does not let a Grok session change the owner):
-stops the Claude agent on both controllers, records Grok as the owner (crew takeover), and holds both sides for grok."""
+stops the Claude agent on both controllers, records Grok as the owner (crew takeover), and holds both sides for grok.
+When a step fails, the same command goes on from there."""
     on_crew(ctx)
     why = 'Grok takes over: ' + a.reason
+    in_the_way(ctx, ['grok'])
+    already = crew(ctx, 'owner', '--is', 'grok')[0] == 0               # a second try after a step that failed: crew refuses to do it twice
     if a.check or a.dry_run:
-        both_sides(ctx, ['agent', 'stop', why, '--dry-run'])
-        rc, out = crew(ctx, 'takeover', '--check', '--reason', a.reason)
+        both_sides(ctx, ['agent', 'stop', why, '--dry-run'], changes=False)
+        rc, out = (0, 'crew says that grok owns the pipeline already') if already else crew(ctx, 'takeover', '--check', '--reason', a.reason)
         if a.check:
             return Result(dict(output=out), out, OK if rc == 0 else FAILED)
         plan = ['on both controllers: ' + shlex.join(['bf', 'agent', 'stop', why, '--yes']), shlex.join(['crew', 'takeover', '--reason', a.reason] + ['--force'] * a.force), 'on both controllers: bf claim --as grok']
         return Result(dict(dryRun=True, plan=plan, crew=out), '\n'.join(['would run:', *plan, '', 'crew says now, while the agents still run:', out]))
     ctx.confirm(question(a))
     agents = both_sides(ctx, ['agent', 'stop', why, '--yes'])
-    rc, out = crew(ctx, 'takeover', '--reason', a.reason, *['--force'] * a.force)
+    rc, out = (0, 'crew: grok owns the pipeline already') if already else crew(ctx, 'takeover', '--reason', a.reason, *['--force'] * a.force)
     if rc:
         raise BfError(FAILED, 'the agents are stopped, but crew did not change the owner: ' + out[-600:], 'finish or clear what it lists, then run bf takeover again, with --force for leftovers')
     ctx.operator = 'grok'
-    both_sides(ctx, ['claim', '--why', a.reason])
+    both_sides(ctx, ['claim', '--why', a.reason], done='the agents are stopped and crew has grok as the owner')
     return Result(dict(owner='grok', agents=agents, crew=out), out + '\nboth sides are held by grok')
 
 
@@ -191,7 +212,8 @@ and starts the Claude agents with that note. When a step fails, the same command
     on_crew(ctx)
     plan = [shlex.join(['crew', 'handback', '--reason', a.reason] + ['--stop-all'] * a.stop_all), 'on both controllers: bf release --as grok',
             'on both controllers: bf agent start "The pipeline is yours again. <the note>" --yes']
-    busy = {s: [j['id'] for j in d.get('jobs', []) if j['state'] in ('queued', 'running')] for s, d in both_sides(ctx, ['jobs', '--all']).items()}
+    busy = {s: [j['id'] for j in d.get('jobs', []) if j['state'] in ('queued', 'running')] for s, d in both_sides(ctx, ['jobs', '--all'], changes=False).items()}
+    in_the_way(ctx, ['grok'])
     if any(busy.values()):
         raise BfError(LOCKED, 'jobs are still running: ' + ', '.join(j for x in busy.values() for j in x), 'bf wait, then hand back', 'owner')
     if a.dry_run:
@@ -207,8 +229,8 @@ and starts the Claude agents with that note. When a step fails, the same command
         with open(m.group(1), encoding='utf-8', errors='replace') as h:
             text = ' '.join(h.read().split())[:3000]
     ctx.operator = 'grok'
-    both_sides(ctx, ['release'])
-    out = both_sides(ctx, ['agent', 'start', f'The pipeline is yours again. {a.reason}. {text}'.strip(), '--yes'])
+    both_sides(ctx, ['release'], done='crew has claude as the owner')
+    out = both_sides(ctx, ['agent', 'start', f'The pipeline is yours again. {a.reason}. {text}'.strip(), '--yes'], done='crew has claude as the owner and both sides are free')
     return Result(dict(owner='claude', note=m and m.group(1), agents=out), 'Claude owns the pipeline again and both agents are running')
 
 

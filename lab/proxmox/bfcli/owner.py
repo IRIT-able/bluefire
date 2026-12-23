@@ -6,30 +6,63 @@ Three records are combined, none of them new to the pipeline except the first:
   the agent itself        a claude process in the tmux session `pipeline`
 While the agent runs, or is gone without stop-agent (the watchdog brings it back within minutes), it holds the side. On the
 grok-crew machine `crew owner` also has its say before a command is passed on.
-It protects against accidents, not against somebody who gives a false --as name.
+It protects against accidents, not against a person who gives another person's name with --as. The agent's name cannot be given at all.
 """
 import getpass
 import json
 import os
 import re
+import socket
 
 from . import jobs
-from .core import BfError, CANNOT_CHECK, LOCKED, ago, epoch, read_json, run, utc, write_atomic
+from .core import BfError, CANNOT_CHECK, LOCKED, ago, epoch, read_json, refused, run, utc, write_atomic
 
 AGENT = 'claude'
 
 
-def whoami(given=None):
-    """--as, else BF_OPERATOR, else the AI agent this runs under, else the person and where they came from."""
-    name = given or os.environ.get('BF_OPERATOR')
+def panes():
+    """-> (processes of the panes of tmux session `pipeline`, '' or why nobody can tell)."""
+    rc, out, err = run(['tmux', 'list-panes', '-s', '-t', '=pipeline', '-F', '#{pane_pid}'], timeout=10)
+    if rc == 0:
+        return {int(x) for x in out.split() if x.isdigit()}, ''
+    if rc == 127 or re.search(r"no server running|can't find session|no such file|error connecting|session not found", err, re.I):
+        return set(), ''
+    return set(), f'tmux does not say whether the agent is running ({err.strip()[:80]})'
+
+
+def is_claude(p):
+    return p['comm'] == AGENT or bool(re.match(r'\S*/claude(\s|$)', p['cmd']))
+
+
+def am_i_the_agent(procs):
+    """Is this command run by the pipeline's own agent: a claude above it, in a pane of tmux session `pipeline` on this controller?"""
+    line = jobs.above(procs, os.getpid())
+    mine = [p for p in line if is_claude(procs[p])]
+    return bool(mine) and bool(panes()[0] & set(jobs.above(procs, mine[0])))
+
+
+def whoami(given=None, cfg=None):
+    """--as, else BF_OPERATOR, else the AI agent this runs under, else the person and where they came from.
+    'claude' alone is the pipeline's agent and nobody else: any other Claude is claude@<this machine>."""
+    name, procs = given or os.environ.get('BF_OPERATOR'), jobs.processes()
     if not name:
-        procs = jobs.processes()
         for p in jobs.above(procs, os.getpid()):
-            m = re.search(r'(?:^|/)(claude|grok)(?:\s|$)', procs[p]['cmd'].split(' ')[0]) or re.fullmatch(r'(claude|grok)', procs[p]['comm'])
-            if m:
-                return m.group(1)
-        ip = (os.environ.get('SSH_CONNECTION') or '').split(' ')[0]
-        name = f'{getpass.getuser()}@{ip}' if ip else getpass.getuser()
+            if is_claude(procs[p]):
+                name = AGENT
+            elif re.match(r'(\S*/)?grok(\s|$)', procs[p]['cmd']) or procs[p]['comm'] == 'grok':
+                name = 'grok'
+            if name:
+                break
+        else:
+            ip = (os.environ.get('SSH_CONNECTION') or '').split(' ')[0]
+            name = f'{getpass.getuser()}@{ip}' if ip else getpass.getuser()
+        given = None
+    if name.lower() == AGENT:
+        if cfg and cfg.side and am_i_the_agent(procs):
+            return AGENT
+        if cfg and cfg.side and (given or os.environ.get('BF_OPERATOR')):
+            raise refused('owner', f"'{AGENT}' is the agent in tmux session pipeline of this controller, and this command does not come from it", 'leave --as out, or use a name of your own')
+        name = f'{AGENT}@' + (re.sub(r'[^\w.-]', '-', socket.gethostname().split('.')[0])[:40] or 'elsewhere')
     if not re.fullmatch(r'[\w.@:%-]{1,60}', name):
         raise BfError(2, f'operator name {name!r}: letters, digits and . _ @ : - only')
     return name
@@ -41,7 +74,10 @@ class Ownership:
 
     def claim_record(self):
         try:
-            return read_json(self.file)
+            c = read_json(self.file)
+            if not isinstance(c, dict) or not isinstance(c.get('operator'), str) or not c['operator']:
+                raise ValueError
+            return c
         except FileNotFoundError:
             return None
         except (OSError, ValueError):
@@ -55,17 +91,15 @@ class Ownership:
             pause = pause if isinstance(pause, dict) and pause.get('agent') else None
         except (OSError, ValueError):                               # absent, or a plain `touch PAUSE`: that stops fixes, not the agent
             pass
-        rc, out, err = run(['tmux', 'list-panes', '-s', '-t', '=pipeline', '-F', '#{pane_pid}'], timeout=10)
-        if rc == 0:
+        its, unclear = panes()
+        if unclear:
+            return 'unknown', unclear
+        if its:
             procs = jobs.processes()
-            panes = {int(x) for x in out.split() if x.isdigit()}
-            for p in procs.values():
-                if (p['comm'] == 'claude' or re.match(r'\S*/claude(\s|$)', p['cmd'])) and panes & set(jobs.above(procs, p['pid'])):
-                    return 'running', 'the Claude agent is running in tmux session pipeline'
+            if any(is_claude(p) and its & set(jobs.above(procs, p['pid'])) for p in procs.values()):
+                return 'running', 'the Claude agent is running in tmux session pipeline'
             if not procs:
                 return 'unknown', 'cannot read the processes of this machine'
-        elif rc != 127 and not re.search(r"no server running|can't find session|no such file|error connecting|session not found", err, re.I):
-            return 'unknown', f'tmux does not say whether the agent is running ({err.strip()[:80]})'
         if pause:
             return 'stopped', f"the Claude agent was stopped {pause.get('at') or ''} by {pause.get('by') or 'someone'}: {pause.get('why') or 'no reason given'}"
         if os.path.exists(os.path.join(self.cfg.watchdog, 'watchdog.py')):

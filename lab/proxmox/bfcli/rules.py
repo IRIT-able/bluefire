@@ -26,16 +26,17 @@ REPLAY_ONLY = (118, 137)             # may be replayed, after a prereplay-* snap
 HANDS_OFF = (135, 139, 145, 150)     # nothing at all
 
 RULES = [
-    ('owner', 'One operator per side. The Claude agent holds a side until `bf agent stop`; then the first operator who changes something holds it until `bf release`.'),
+    ('owner', 'One operator per side. The Claude agent (the one in tmux session pipeline, nobody else can use its name) holds a side until `bf agent stop`; then the first operator who changes something holds it until `bf release`.'),
     ('one-step', 'One step at a time per VM.'),
-    ('slots', f'At most {RUNNING_PER_SIDE} running VMs per side, counting builds and starts that are not up yet.'),
+    ('slots', f'At most {RUNNING_PER_SIDE} running VMs per side, counting builds, starts and template work that are not up yet.'),
+    ('one-row', 'One results row per round. A void round never gets a score, and the fixes run once per round.'),
     ('disk', f'Declared disk, stopped VMs and templates included: Windows {SIDES["windows"].disk_gb} GB, Linux {SIDES["linux"].disk_gb} GB, {TOTAL_DISK_GB} GB together.'),
     ('no-raise', 'No command, option or setting raises a limit. pve.json can only lower one.'),
     ('pools', 'Only the pools colby-pool (Windows) and colby-linux (Linux, FreeBSD).'),
     ('delete', 'Delete only a VM that this pipeline recorded, that is not a template, whose name and number match the record in Proxmox right now, '
                'and that is scored (with its report files saved), void or failed. Its snapshots go with it. There is no command to delete anything else.'),
     ('protected', f'Never delete VMs {", ".join(map(str, NEVER_DELETE))}. VMs {" and ".join(map(str, REPLAY_ONLY))} may be replayed after a prereplay snapshot; the others are not touched at all.'),
-    ('blind', "No command prints a scenario's contents, answers, key or what a build plants before that round is scored. Held-out scenarios: never the misses."),
+    ('blind', "No command prints a scenario's contents, answers, key or what a build plants before that round is scored, nor while the scenario is being played again. Held-out scenarios: never the misses."),
     ('public', 'Scenarios that are in the public scenarios/ folder are not built.'),
     ('publish', 'Publishing saves the old main as a tag archive/<date>-<commit> first, never forces a push, and stops on forbidden files, blind names, secrets and AI attribution.'),
     ('secrets', 'Credentials and coach passphrases are never printed.'),
@@ -110,6 +111,6 @@ def check_delete(side, name, record, live, outcome, missing_files=()):
             raise refused('delete', f"VM {vmid} is in pool '{live['pool']}', not {pool}")
     if outcome not in ('scored', 'void', 'failed'):
         raise refused('delete', f'{name} is {outcome}: only a scored, void or failed VM may be deleted',
-                      'finish the round (bf run, bf score) or end it without a score (bf void)')
+                      'start it again (bf start), finish the round (bf run, bf score) or end it without a score (bf void)')
     if outcome == 'scored' and missing_files:
-        raise refused('delete', f'the round of {name} is scored, but its saved files are missing or empty: {", ".join(missing_files)}', 'collect them again: bf score <vm> --again')
+        raise refused('delete', f'the round of {name} is scored, but its saved files are missing or empty: {", ".join(missing_files)}', 'put them back from a backup (bf backup restore --to DIR), or keep the VM')

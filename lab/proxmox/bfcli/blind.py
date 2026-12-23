@@ -11,7 +11,7 @@ PLAYER_FILES = {
     'readme': ('readme.txt', 'readme.html'), 'questions': ('forensics-questions.txt',), 'forensics': ('report.txt', 'forensics.out'), 'audit': ('audit.txt', 'audit.out'),
     'deep': ('recon.txt', 'recon.out'), 'audit-check': ('audit-check.json',), 'config': ('cp-config.psd1', 'config.conf'), 'run': ('run.out',),
     'log': ('cp-log.txt',), 'errors': ('cp-errors.txt',), 'round': ('round.json',), 'toolkit': ('toolkit.txt', 'toolkit-played.txt', 'toolkit-delivered.txt'),
-    'rerun': ('audit-rerun.txt',),
+    'rerun': ('audit-rerun.txt', 'forensics-rerun.txt'),
 }
 ANSWER_FILES = {'debug': ('debug.html',), 'coverage': ('audit-coverage.json',), 'score': ('score.json',)}
 
@@ -68,20 +68,32 @@ def held_out_names(cfg, rows=None):
     return lab.held_out(cfg) | {r.get('scenario') for r in (lab.results(cfg) if rows is None else rows) if row_held_out(r)}
 
 
+def in_play(cfg, scenario, rows):
+    """VMs of this scenario whose round (or replay) is open right now: whoever plays them must not see old answers meanwhile."""
+    return [v['name'] for v in lab.records(cfg) if scenario and v.get('scenario') == scenario and lab.outcome(v, rows) in ('in a round', lab.NOT_STARTED)]
+
+
+def need_not_in_play(cfg, scenario, rows, what):
+    now = in_play(cfg, scenario, rows)
+    if now:
+        raise refused('blind', f'{what} is not shown while {scenario} is being played: {", ".join(now)}', 'wait for its score, or end that round (bf void)')
+
+
 def need_answers_open(cfg, folder, rows, what):
-    """Raises unless this round is scored and its scenario is not held-out."""
+    """Raises unless this round is scored, its scenario is not held-out, and no VM of the scenario is in a round."""
     row = scored_round(rows, folder)
     if not row:
         raise refused('blind', f'{what} is not shown before the round {lab.base(folder)} is scored', 'bf run or bf score records the score')
     if is_held_out(cfg, row):
         raise refused('blind', f"{row.get('scenario')} is held-out: only its totals are recorded and shown")
+    need_not_in_play(cfg, row.get('scenario'), rows, what)
     return row
 
 
 def vm_scored(cfg, rec, rows):
-    """Has this VM a scored round (and no held-out scenario)? Then its build log holds no secret any more."""
+    """Has this VM a scored round, no held-out scenario, and is the scenario in no round? Then its build log holds no secret any more."""
     mine = [r for r in lab.rows_of(rows, rec) if lab.is_scored(r)]
-    return bool(mine) and rec.get('scenario') not in held_out_names(cfg, rows)
+    return bool(mine) and rec.get('scenario') not in held_out_names(cfg, rows) and not in_play(cfg, rec.get('scenario'), rows)
 
 
 def need_scenario_open(cfg, scenario, rows):
@@ -93,6 +105,7 @@ def need_scenario_open(cfg, scenario, rows):
     waiting = [v['name'] for v in lab.records(cfg) if v.get('scenario') == scenario and not any(lab.is_scored(r) for r in lab.rows_of(rows, v))]
     if waiting:
         raise refused('blind', f'{scenario} is still being played blind: {", ".join(waiting)}')
+    need_not_in_play(cfg, scenario, rows, 'a scenario')
 
 
 def round_file(cfg, folder, what, rows):
@@ -105,8 +118,9 @@ def round_file(cfg, folder, what, rows):
     allowed = {n for group in PLAYER_FILES.values() for n in group}
     if not set(names) <= allowed:                                   # an answer file, or one nobody has judged yet
         need_answers_open(cfg, folder, rows, what)
-    for n in names:
-        f = os.path.join(folder, n)
-        if os.path.isfile(f):
-            return f
+    there = [f for f in (os.path.join(folder, n) for n in names) if os.path.isfile(f)]
+    if what == 'rerun':                                             # the deep audit or the forensics report: the one that ran last
+        there.sort(key=os.path.getmtime, reverse=True)
+    if there:
+        return there[0]
     raise BfError(NOT_FOUND, f'{lab.base(folder)} has no {what}', 'bf report <vm> lists the files')

@@ -16,11 +16,11 @@ except ImportError:                 # a Windows PC: it only forwards commands an
 OK, FAILED, USAGE, REFUSED, LOCKED, NOT_FOUND, CANNOT_CHECK, STILL_RUNNING, VOID = range(9)
 EXIT_CODES = {
     OK: 'done, or the answer is yes',
-    FAILED: 'it ran and failed, or the answer is no',
+    FAILED: 'it ran and failed, it is unknown whether it ran, or the answer is no; this is the only failure that may have changed something',
     USAGE: 'wrong arguments, or a confirmation (--yes) is missing; nothing was changed',
     REFUSED: 'a rule forbids it; nothing was changed',
     LOCKED: 'somebody else drives this side, or this VM is already being worked on; nothing was changed',
-    NOT_FOUND: 'no such VM, job, scenario, round or file',
+    NOT_FOUND: 'no such VM, job, scenario, round or file; nothing was changed',
     CANNOT_CHECK: 'Proxmox, a controller or a file could not be read, so a rule could not be checked; nothing was changed',
     STILL_RUNNING: 'bf wait gave up waiting; the job goes on',
     VOID: 'the round ended as void: no score',
@@ -47,6 +47,11 @@ def refused(rule, message, hint=''):
     return BfError(REFUSED, message, hint, rule)
 
 
+def halfway(e, done):
+    """The same error, but something was changed before it. Codes 2 to 6 promise that nothing was, so it becomes FAILED."""
+    return BfError(FAILED, f'{done}, but then: {e.message}', e.hint, e.rule)
+
+
 # ---------------------------------------------------------------- settings
 DEFAULTS = {
     'side': None,                                    # windows | linux on a controller; null = this machine forwards to the controllers
@@ -63,6 +68,7 @@ DEFAULTS = {
     'backup': None,                                  # folder with backup.ps1, on the PC that makes the backups
     'blindNames': [],                                # more folders with blind scenarios, for the check before publishing
 }
+MAIN_CONFIG = '~/.config/bluefire/bf.json'
 CREDENTIAL_FILES = ('~/.config/bluefire/pve.env', '~/.config/pve/pve.env')
 CREDENTIALS = ('PVE_HOST', 'PVE_TOKEN_ID', 'PVE_TOKEN_SECRET')
 
@@ -74,13 +80,15 @@ def home(p):
 class Config:
     """bf.json over the defaults. The side comes from bf.json, or from the pool in the checkout's pve.json."""
     def __init__(self, path=None):
-        self.path = home(path or os.environ.get('BF_CONFIG') or '~/.config/bluefire/bf.json')
+        self.path = home(path or os.environ.get('BF_CONFIG') or MAIN_CONFIG)
         d = dict(DEFAULTS)
         if os.path.exists(self.path):
             try:
                 given = read_json(self.path)
             except (OSError, ValueError) as e:
                 raise BfError(USAGE, f'cannot read {self.path}: {e}')
+            if not isinstance(given, dict):
+                raise BfError(USAGE, f'{self.path} is not a JSON object')
             unknown = sorted(set(given) - set(d))
             if unknown:                              # a typo must not silently fall back to a default
                 raise BfError(USAGE, f'{self.path}: unknown setting {", ".join(unknown)}', 'known settings: ' + ', '.join(sorted(d)))
@@ -96,12 +104,26 @@ class Config:
         self.held_out = os.path.join(self.pve_dir, 'held-out.txt')
         self.pve = {}
         with contextlib.suppress(OSError, ValueError):
-            self.pve = read_json(os.path.join(self.pve_dir, 'pve.json'))
+            p = read_json(os.path.join(self.pve_dir, 'pve.json'))
+            self.pve = p if isinstance(p, dict) else {}
         self.side = d['side']
         if not self.side and not self.remotes:
             self.side = {'colby-pool': 'windows', 'colby-linux': 'linux'}.get(self.pve.get('pool'))
         if self.side not in (None, 'windows', 'linux'):
             raise BfError(USAGE, f"{self.path}: side is '{self.side}', it can only be windows or linux")
+        if self.side:
+            self.check_state()
+
+    def check_state(self):
+        """One owner record and one lock per controller: a settings file named with BF_CONFIG cannot bring its own."""
+        usual, state = home(MAIN_CONFIG), DEFAULTS['state']
+        if self.path == usual:
+            return
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            state = read_json(usual).get('state') or state
+        if os.path.realpath(self.state) != os.path.realpath(home(state)):
+            raise BfError(USAGE, f'{self.path} has another state folder than this controller uses ({home(state)}): that would be a second owner and a second lock for the same side',
+                          'leave "state" out of it, or set it in ' + usual)
 
     @property
     def exe(self):

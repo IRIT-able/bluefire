@@ -4,11 +4,13 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
 
 from . import commands, jobs, remote
 from .core import BfError, CANNOT_CHECK, Config, EXIT_CODES, FAILED, OK, REFUSED, USAGE, append_line, utc
 from .owner import Ownership, whoami
+from .requests import Request
 
 GROUPS = (
     ('look', 'Look'), ('round', 'Play a round, in this order'), ('after', 'After the score'), ('vm', 'VMs'), ('jobs', 'Jobs'),
@@ -33,6 +35,7 @@ def build_parser():
     g = change.add_argument_group('for commands that change something')
     g.add_argument('--dry-run', action='store_true', help='check every rule, show what would run, change nothing')
     g.add_argument('--yes', action='store_true', help='do not ask; needed for steps that cannot be undone when nobody is at a terminal')
+    g.add_argument('--request', help=argparse.SUPPRESS)             # added by bf itself when it passes a command on over ssh
 
     lines = ['Run every action of the Bluefire practice pipeline. Each command has its own --help.', '']
     for key, title in GROUPS:
@@ -55,7 +58,12 @@ class Context:
         self.cfg, self.a, self.operator = cfg, a, a.operator
         self.store = jobs.Store(cfg)
         self.owner = Ownership(cfg, self.store)
-        self._lab = None
+        self._lab, self.request, self.started = None, None, []
+
+    def note_start(self, jid):
+        self.started.append(jid)
+        if self.request:
+            self.request.started(jid)
 
     @property
     def lab(self):
@@ -84,9 +92,11 @@ class Context:
 
 
 def strip_options(argv, names):
-    """argv without these options and their values."""
+    """argv without these options and their values. What follows `--` is text, not options."""
     out, skip = [], False
     for i, x in enumerate(argv):
+        if x == '--' and not skip:
+            return out + argv[i:]
         if skip:
             skip = False
         elif x in names:
@@ -107,17 +117,33 @@ def forward(cfg, a, argv):
                 data = h.read()
         except OSError as e:
             raise BfError(5, f'cannot read {f}: {e.strerror}')
-        i = max(i for i, x in enumerate(argv) if x == f or x.endswith('=' + f))
-        argv[i] = argv[i][:-len(f)] + '-'
+        argv = with_stdin(argv, c, f)
         if a.command == 'scenarios' and not a.name:
-            argv += ['--name', re.sub(r'\.yaml$', '', os.path.basename(f))]
+            argv = remote.with_options(argv, '--name', re.sub(r'\.yaml$', '', os.path.basename(f)))
     elif f == '-':
         data = sys.stdin.buffer.read()
     if a.changes and c.confirm and not a.yes and not a.dry_run:
         if not a.json and sys.stdin.isatty() and data is None:       # the controller has no terminal to ask at
             Context(cfg, a).confirm(c.confirm(a))
-            argv.append('--yes')
-    return remote.forward(cfg, a, argv + ['--as', a.operator], data)
+            argv = remote.with_options(argv, '--yes')
+    here = None
+    if a.command == 'jobs' and jobs.Store(cfg).all():                # tests started on this machine
+        here = c.run(Context(cfg, a), a)
+    return remote.forward(cfg, a, remote.with_options(argv, '--as', a.operator), data, here)
+
+
+def with_stdin(argv, c, f):
+    """argv with the file that this command reads replaced by -. Another argument can have the same text (a note), so the parser says which it is."""
+    mark, p = '/the file bf sends', build_parser()
+    for i, x in enumerate(argv):
+        if x == f or x.startswith('--') and x.endswith('=' + f):
+            head = argv[i][:len(x) - len(f)]
+            try:
+                if getattr(p.parse_args([*argv[:i], head + mark, *argv[i + 1:]]), c.sends, None) == mark:
+                    return [*argv[:i], head + '-', *argv[i + 1:]]
+            except BfError:
+                continue
+    raise BfError(USAGE, f'cannot tell which argument names the file {f}')
 
 
 def show(result, as_json, command, side):
@@ -142,6 +168,24 @@ def fail(e, as_json, command):
     return e.code
 
 
+def keep_code(code):
+    return code
+
+
+def answer_again(ctx, a, first):
+    """The answer of a request that was here before. Nothing runs again."""
+    if first:
+        sys.stdout.write(first['out'])
+        sys.stderr.write(first['err'])
+        return first['code']
+    js = ctx.request.rec.get('jobs') or []
+    if len(js) != 1:
+        raise BfError(FAILED, 'this command was interrupted before it could answer: unknown how far it came' + (f"; it started {', '.join(js)}" if js else ''), 'look at bf jobs and bf status')
+    j, in_time = jobs.follow(ctx.store, js[0]) if getattr(a, 'wait', False) else (ctx.store.get(js[0]), True)
+    r = commands.ended(j, in_time) if j['state'] in jobs.DONE else commands.Result(dict(job=commands.job_view(j)), f"job {j['id']} was started")
+    return show(r, a.json, a.command, ctx.cfg.side)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     for s in (sys.stdout, sys.stderr):
@@ -151,7 +195,8 @@ def main(argv=None):
         cfg = Config()
         from .actions import finish
         return jobs.supervise(jobs.Store(cfg), argv[1], lambda j, code: finish(cfg, j, code))
-    as_json, command = '--json' in argv, next((x for x in argv if not x.startswith('-')), None)
+    as_json, command = '--json' in argv, next((x for x in strip_options(argv, ('--side', '--as', '--request')) if not x.startswith('-')), None)
+    done = keep_code
     try:
         p = build_parser()
         if not argv or argv == ['help']:
@@ -160,13 +205,13 @@ def main(argv=None):
         a = p.parse_args(argv)
         if not a.command:
             raise BfError(USAGE, 'which command?', 'bf --help lists them')
-        for k, v in dict(json=False, side=None, operator_name=None, dry_run=False, yes=False).items():
+        for k, v in dict(json=False, side=None, operator_name=None, dry_run=False, yes=False, request=None).items():
             if not hasattr(a, k):
                 setattr(a, k, v)
         c = commands.ALL[a.command]
         a.changes = c.changes(a) if callable(c.changes) else bool(c.changes)
         cfg = Config()
-        a.operator = whoami(a.operator_name)
+        a.operator = whoami(a.operator_name, cfg)
         if not (c.anywhere(cfg, a) if callable(c.anywhere) else c.anywhere):
             if cfg.side is None:
                 if not cfg.remotes:
@@ -176,6 +221,12 @@ def main(argv=None):
                 raise BfError(USAGE, f'this is the {cfg.side} controller', f'run it on the {a.side} controller, or on a machine that knows both')
         ctx = Context(cfg, a)
         code = None
+        if a.request and a.changes and not a.dry_run:
+            ctx.request = Request(cfg, a.request, a.operator + ' ' + shlex.join(strip_options(argv, ('--as', '--request'))))
+            if not ctx.request.is_new():
+                return answer_again(ctx, a, ctx.request.again())
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)             # it goes on without its connection, and its answer is kept
+            done = ctx.request.end
         try:
             r = c.run(ctx, a)
             code = r.code
@@ -184,11 +235,11 @@ def main(argv=None):
             raise
         finally:
             if a.changes and not a.dry_run and code is not None and c.name != 'wait':
-                line = dict(at=utc(), operator=a.operator, command=shlex.join(strip_options(argv, ('--as',))), code=code)
+                line = dict(at=utc(), operator=a.operator, command=shlex.join(strip_options(argv, ('--as', '--request'))), code=code)
                 append_line(os.path.join(cfg.state, 'history.ndjson'), json.dumps(line, ensure_ascii=False))
-        return show(r, a.json, a.command, cfg.side)
+        return done(show(r, a.json, a.command, cfg.side))
     except BfError as e:
-        return fail(e, as_json, command)
+        return done(fail(e, as_json, command))
     except BrokenPipeError:
         sys.stderr.close()
         return FAILED
