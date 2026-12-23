@@ -139,6 +139,20 @@ func TestWorkerExitScriptsRunAlone(t *testing.T) {
 	}
 }
 
+// Scripts that change Defender's settings keep a process of their own; reading them does not need one.
+func TestWorkerDefenderChangesRunAlone(t *testing.T) {
+	for s, alone := range map[string]bool{
+		mpRetry(`Add-MpPreference -ExclusionPath 'C:\'`):             true,
+		mpRetry(`Set-MpPreference -DisableRealtimeMonitoring $true`): true,
+		mpRetry(`Remove-MpPreference -ExclusionPath 'C:\'`):          true,
+		`Get-MpPreference | ConvertTo-Json -Compress -Depth 1`:       false,
+	} {
+		if psNeedsOwnProcess.MatchString(s) != alone {
+			t.Errorf("own process should be %v for %s", alone, s)
+		}
+	}
+}
+
 // A hung script times out like a hung process did, and the next script gets a new worker.
 func TestWorkerTimeoutAndRecovery(t *testing.T) {
 	w := &Windows{CmdTimeout: 2 * time.Second}

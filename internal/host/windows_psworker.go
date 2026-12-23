@@ -35,7 +35,10 @@ const psWorkerRecycle = 250
 
 // psNeedsOwnProcess: a script that can end the process itself (exit, [Environment]::Exit) runs in its own
 // powershell.exe, as before. A false match ("exit" in a message) only costs one start.
-var psNeedsOwnProcess = regexp.MustCompile(`(?i)\bexit\b|SetShouldExit|Stop-Process`)
+// So does a script that changes Defender's settings (the win.defender plants): Defender judges a
+// long-lived process by everything it has run, and refused to run the next change once the worker had
+// turned real-time protection off (a domain controller build failed on it; one process per script did not).
+var psNeedsOwnProcess = regexp.MustCompile(`(?i)\bexit\b|SetShouldExit|Stop-Process|\b(Add|Set|Remove)-MpPreference\b`)
 
 // The worker loop. Requests arrive on their own pipe (handle in BF_PSW_IN), not stdin: stdin stays NUL as
 // it was for each powershell.exe, so a native command that prompts (gpupdate's Y/N) reads EOF at once
