@@ -2,6 +2,8 @@
 GO      ?= go
 FUZZTIME ?= 60s
 FLAGS   := -mod=vendor -trimpath -ldflags "-s -w"
+# Windows keeps its symbols: Defender deleted the stripped scoring engine as a false alarm (docs/DECISIONS.md D48).
+WINFLAGS := -mod=vendor -trimpath
 export CGO_ENABLED := 0
 
 .PHONY: all build linux windows freebsd test schema docs fuzz vet clean
@@ -13,7 +15,7 @@ linux:
 	GOOS=linux GOARCH=amd64 $(GO) build $(FLAGS) -o dist/linux/ ./cmd/...
 
 windows:
-	GOOS=windows GOARCH=amd64 $(GO) build $(FLAGS) -o dist/windows/ ./cmd/...
+	GOOS=windows GOARCH=amd64 $(GO) build $(WINFLAGS) -o dist/windows/ ./cmd/...
 
 freebsd:
 	GOOS=freebsd GOARCH=amd64 $(GO) build $(FLAGS) -o dist/freebsd/ ./cmd/...

@@ -73,7 +73,7 @@ A pipeline host is any machine that can reach the cluster API. In practice both 
 | PowerShell 7 (`pwsh`) | required (the scripts relaunch themselves in 7 if started from 5.1) | required |
 | git | required | required |
 | Go (version in `go.mod`) | to build `dist/windows` | to build `dist/linux` (`make linux`) |
-| `make` | optional: a controller may have none; run the `go build` lines from the Makefile instead (`CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=vendor -trimpath -ldflags "-s -w" -o dist/windows/ ./cmd/...`, same for `linux`) | optional, same |
+| `make` | optional: a controller may have none; run the `go build` lines from the Makefile instead (`CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=vendor -trimpath -o dist/windows/ ./cmd/...`, same for `linux`) | optional, same |
 | `xorriso`, `openssl`, `python3`, `tmux` | `xorriso` (builds the tools and scenario CDs on a Linux controller); `tmux` so long builds survive a dropped shell | `xorriso`, `openssl`, `python3` (remaster ISOs, password hashes; `pve-screen.py` also needs the `cryptography` module) |
 | `gh` (GitHub CLI), GitHub push access | coordinator only; hosts have none | coordinator only |
 
