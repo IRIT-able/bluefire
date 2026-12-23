@@ -331,6 +331,10 @@ update once pended a reboot and failed every later feature step); it restores th
 path, and skips pausing when the scenario scores Windows Update. If features fail with "parent features are
 disabled" or time out, the engine falls back to `dism.exe /enable-feature /all`.
 
+**Slow scoring on a Server image.** Symptom: every scoring pass takes minutes and `powershell.exe -NoProfile -Command 1`
+takes over a second. The clone's first boot discarded PowerShell's compiled .NET libraries. Builds now compile them
+(build log: `PowerShell libraries: N loaded uncompiled, compiled in N s`); an older image needs a rebuild.
+
 **Guest-agent blips.** Symptom: `PID ... does not exist`, `agent is not running`, timeouts while the guest is busy.
 The agent drops out for a moment under load (a running `CP-Run`, a busy shared node, Windows 11). Handled already:
 `Invoke-PveGuest` re-runs a command (at most 3 tries), `Write-PveGuestFile` retries, `Start-PveRound` retries the
