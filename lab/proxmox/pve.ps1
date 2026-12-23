@@ -682,6 +682,9 @@ catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCo
 '@
   try { $e = Invoke-PveGuest $id $endScript 1200 | ConvertFrom-Json }
   catch { throw "$Name : could not end the round ($($_.Exception.Message.Trim())); nothing was collected. Run Complete-PveRun $Name again" }
+  # time_up read after the end is true for every ended round: record whether the clock ran out from the settled report
+  # (before the end) or the deadline itself, so a round that reached max early is not logged as timed out.
+  $timeUp = [bool]$rep.time_up -or (Test-PveTimeUp $rj.deadline)
   $noReview = $e.code -eq 404
   if ($noReview) { Write-Warning "$Name : this image has no review page (built before it existed): the round stays open, and there is no answer key" }
   else {
@@ -711,7 +714,7 @@ catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCo
     score = $rep.points + $rep.penalties; points = $rep.points; penalties = $rep.penalties; max = $rep.max; found = $rep.found; scored = $rep.scored
     pct = if ($rep.max) { [math]::Round(100 * ($rep.points + $rep.penalties) / $rep.max, 1) } else { 0 }
     roundSec = $rep.elapsed; forensicsSec = $rj.forensicsSec; runSec = $runSec; totalSec = [int]((Get-Date) - [datetime]$rj.started).TotalSeconds
-    timeLimit = $rep.time_limit; timeUp = [bool]$rep.time_up
+    timeLimit = $rep.time_limit; timeUp = $timeUp
     timings = $timings; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
   }
   $row | ConvertTo-Json -Compress -Depth 4 | Add-Content $Results
