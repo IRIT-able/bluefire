@@ -324,6 +324,12 @@ func (l *Linux) Service(name string) (Service, error) {
 		if m, _ := filepath.Glob("/etc/rc2.d/S*" + name); len(m) > 0 {
 			s.Startup = Auto
 		}
+		// An init script without a unit file: systemd runs it through a unit it generates
+		// under /run/systemd/generator.late.
+		if systemdRunning() {
+			out, _, _ := l.Run("systemctl", "is-active", name+".service")
+			s.Active = strings.TrimSpace(out) == "active"
+		}
 	}
 	if !systemdRunning() && initScript {
 		if _, code, err := l.Run("service", name, "status"); err == nil && code == 0 {
@@ -352,7 +358,7 @@ func (l *Linux) ServiceSet(name, startup string, active *bool) error {
 		}
 		if systemdRunning() {
 			targets := units
-			if *active {
+			if *active || len(units) == 0 {
 				targets = []string{name}
 			}
 			for _, u := range targets {

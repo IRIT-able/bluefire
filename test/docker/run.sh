@@ -35,6 +35,12 @@ $DOCKER cp "$BIN/bluefire-engine" "$NAME:/root/build/bluefire-engine"
 echo "=== $BASE: selftest"
 $X /root/build/bluefire selftest ${ONLY:+--only "$ONLY"}
 
+if [ -x "$BIN/host.test" ]; then   # tests/run-tests.sh builds it
+  echo "=== $BASE: a service with only an init script"
+  $DOCKER cp "$BIN/host.test" "$NAME:/root/build/host.test"
+  $X env BLUEFIRE_SYSTEMD_TEST=1 /root/build/host.test -test.run InitScriptService -test.v
+fi
+
 [ -n "$SCN" ] || exit 0
 echo "=== $BASE: end to end with $(basename "$SCN")"
 $DOCKER cp "$SCN" "$NAME:/root/build/scenario.yaml"
