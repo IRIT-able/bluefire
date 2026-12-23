@@ -551,14 +551,18 @@ function Start-PveLinuxRound([string]$Name) {
     Start-Sleep 5
   }
   if (-not $r.ready) { throw "$Name : the engine was not ready after 20 min" }
-  $t0 = Get-Date
-  # Do not press Start here. The scored clock (time_limit) runs from Start, and the read-only audit
-  # can be longer than the round. Invoke-PveLinuxRun presses Start when the apply begins. An image
-  # with no Start button is already on the clock, so that deadline still bounds paste 1.
-  $dl = $null; $soft = $false
-  if (-not ($r.gated -and -not $r.started)) {
-    $dl = Get-PveRoundDeadline $(try { Get-PveLinuxReport $id } catch { $null }); $soft = $null -ne $dl
+  # The clock runs from here, as in a real round and as on Windows: the audit and writing config.conf count against
+  # time_limit. A press the agent timed out on may still have reached the engine, so ask it before pressing again.
+  for ($i = 0; $i -lt 6 -and $r.gated -and -not $r.started; $i++) {
+    if ($i) { Start-Sleep 10 }
+    try { Invoke-PveGuestSh $id "$(Get-PveHttpCmd $id http://127.0.0.1:8640/start 'team=') >/dev/null" 60 | Out-Null } catch { }
+    $r2 = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { $null }
+    if ($r2) { $r = $r2 }
   }
+  if ($r.gated -and -not $r.started) { throw "$Name : pressed Start round, but the engine says the round has not started" }
+  $t0 = Get-Date
+  # The engine's clock (time_limit, set from roundMinutes at build) bounds every step from here on.
+  $dl = Get-PveRoundDeadline $(try { Get-PveLinuxReport $id } catch { $null }); $soft = $null -ne $dl
   $dir = Join-Path $Rounds ("$Name-{0:yyyyMMdd-HHmmss}" -f $t0); New-Item -ItemType Directory -Force $dir | Out-Null
   $html = Invoke-PveGuestSh $id "cat /home/$TplUser/Desktop/README.html" 60
   Set-Content "$dir/readme.html" $html
@@ -612,7 +616,7 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   # Paste 2 as the student: write config.conf, then apply every module unattended (APPLY on stdin, CP_ASSUME_YES=1;
   # ENABLE_LOCKOUT/FORENSICS_DONE forced to yes, since no one is at a terminal). Then settle and collect.
   $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
-  # Paste 1 left a gated image unstarted so the audit would not freeze the score. Start now.
+  # Start-PveLinuxRound pressed Start. This only catches a round whose paste 1 ran with an older copy of this script.
   # One agent timeout must not skip the Start press: retry, and refuse to apply on an unstarted round.
   $round = $null
   for ($i = 0; $i -lt 6 -and -not $round; $i++) { $round = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { Start-Sleep 10; $null } }

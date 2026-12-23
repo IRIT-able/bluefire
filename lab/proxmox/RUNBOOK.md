@@ -52,6 +52,7 @@ depends on a chat feature or a particular AI product.
 - Windows cycle: 2 Server + 1 Windows 11, then 2 Windows 11 + 1 Server. Linux: one VM per distro.
 - Round length: `roundMinutes` in `pve.json` (150 when left out; 0 keeps each scenario's own `time_limit`). Every
   image is built with `time_limit` = `roundMinutes`, so changing it affects VMs built afterwards, not ones already built.
+  The clock starts before the audit on Windows and Linux, so write the config and run paste 2 as soon as paste 1 is done.
   During a round each host step (forensics, audit, recon, the run, settling) waits only for what is left of the
   engine's clock. When the clock runs out the engine freezes the score, the host collects what the step wrote and goes
   straight to scoring: no CP-Run or run-all.sh after the time is up. `results.ndjson` records `timeLimit` and `timeUp`.
