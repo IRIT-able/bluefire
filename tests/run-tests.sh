@@ -16,7 +16,8 @@ while (( $# )); do case $1 in
   --linux) LINUX=$2; shift 2 ;; --pwsh) PWSH=$2; shift 2 ;; --psmodules) PSMODULES=$2; shift 2 ;; --only) ONLY=$2; shift 2 ;; --logs) LOGS=$2; shift 2 ;;
   --here) LINUX=""; PWSH=""; shift ;; --raw) RAW=1; shift ;; --list) LIST=1; shift ;;
   *) sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 2 ;; esac; done
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; : >"$T/results"; mkdir -p "$T/logs"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+: >"$T/results"; mkdir -p "$T/logs"
 
 # ---------- the parts: name | where (linux) | what ----------
 PARTS='
@@ -106,12 +107,23 @@ run_here() { # groups
     sed "s/^/INNER\t$name\t/" "$T/inner" >>"$T/results"
   done <<<"$PARTS"
 }
+# Over there: unpack to a temporary folder, run, send the logs back, remove the folder. The loop watches the connection: when it is
+# lost, everything the run started is stopped (each child by itself, since a nested timeout has its own process group).
+# shellcheck disable=SC2016
+REMOTE='d=$(mktemp -d "$HOME/.bf-tests.XXXXXX") && trap "rm -rf \"$d\"" EXIT && tar -xzf - -C "$d" && cd "$d" || exit 1
+all() { local c; for c in $(pgrep -P "$1"); do all "$c"; echo "$c"; done; }
+nice timeout 4h bash tests/run-tests.sh --here --raw --only "$list" --psmodules "$psm" --logs "$d/.logs" </dev/null >&2 & w=$!; p=$PPID
+while kill -0 $w 2>/dev/null; do
+  if [ "$(ps -o ppid= -p $$ | tr -d " ")" != "$p" ]; then kill $(all $w) $w 2>/dev/null; sleep 15; kill -9 $(all $w) $w 2>/dev/null; exit 1; fi
+  sleep 2
+done
+tar -czf - -C "$d/.logs" .'
 run_on() { # host, groups: the same script over there, its result lines and logs back; a lost connection stops it over there too
   local list rc; sources >"$T/files"
   list=$(wantedlist "$2"); [[ -n $list ]] || return 0
   printf '... on %s: %s\n' "$1" "$list" >&2
   mkdir -p "$T/back"
-  tar -czf - -T "$T/files" | ssh -o BatchMode=yes "$1" "d=\$(mktemp -d \"\$HOME/.bf-tests.XXXXXX\") && trap 'rm -rf \"\$d\"' EXIT && tar -xzf - -C \"\$d\" && cd \"\$d\" && { nice timeout 4h bash tests/run-tests.sh --here --raw --only '$list' --psmodules '$PSMODULES' --logs \"\$d/.logs\" </dev/null >&2 & w=\$!; p=\$PPID; while kill -0 \$w 2>/dev/null; do [ \"\$(ps -o ppid= -p \$\$ | tr -d ' ')\" = \"\$p\" ] || { kill \$w; wait \$w; exit 1; }; sleep 2; done; }; tar -czf - -C \"\$d/.logs\" ." >"$T/back.tgz"; rc=$?
+  tar -czf - -T "$T/files" | ssh -o BatchMode=yes "$1" "list='$list'; psm='$PSMODULES'; $REMOTE" >"$T/back.tgz"; rc=$?
   if tar -xzf "$T/back.tgz" -C "$T/back" 2>/dev/null && [[ -s $T/back/results ]]; then cat "$T/back/results" >>"$T/results"; mv "$T/back"/*.log "$T/logs/" 2>/dev/null; rm -rf "$T/back"
   else local p; for p in ${list//,/ }; do printf 'RESULT\t%s\tFAIL\t0\t-\tno answer from %s (exit %s)\n' "$p" "$1" "$rc" >>"$T/results"; done; fi
 }
