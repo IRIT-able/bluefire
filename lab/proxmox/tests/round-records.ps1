@@ -181,6 +181,7 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   Check 'win: audit text cannot be fetched: the round still counts its score, not its audit' "$($r.auditComplete) $($r.score)" 'False 70'
 
   # ---------- the engine is lost, or only looks like it ----------
+  function Set-FakeClock([int]$Seconds) { [Threading.Thread]::Sleep(1000 * $Seconds) }   # round folders are named to the second
   function Get-Thrown([scriptblock]$Do) { try { $null = & $Do 3>&1; 'did not throw' } catch { "$_" } }
   function Test-Void([string]$What, [string]$Name, [string]$Thrown, [string]$Want) {   # $Want: 'voidAt|service|file|detected'
     $r = Last; $p = (Get-PveVm $Name)
@@ -197,6 +198,24 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   Check 'win: collecting a lost round again adds no second row' "$(@(Get-Content $Results).Count - $n0) $([bool]($t -match 'VOID'))" '0 True'
   New-FakeVm bf-v1 madeup-v1 win11; $null = Start-PveRound bf-v1 3>&1; $null = Invoke-PveRun bf-v1 "$sb/cfg" -SettleMinutes 0 3>&1
   Check 'win: a void round is not a first pass: the next one is' "$((Last).roundKind) $((Last).score)" 'first 70'
+
+  # ---------- a start that was cut off: the record still names the round before it ----------
+  New-FakeVm bf-w madeup-w win11; $null = Start-PveRound bf-w 3>&1; $null = Invoke-PveRun bf-w "$sb/cfg" -SettleMinutes 0 3>&1; New-FakeEngine
+  $old = (Get-PveVm bf-w).round; $n0 = @(Get-Content $Results).Count; $script:Jobs = ''
+  $t = Get-Thrown { Invoke-PveRun bf-w "$sb/cfg" -SettleMinutes 0 }
+  Check 'win: a round that has its row is not played again' "$([bool]($t -match 'has its results row already')) [$($script:Jobs.Trim())] $(@(Get-Content $Results).Count - $n0)" 'True [] 0'
+  $keepAudit = ${function:Invoke-PveDeepAudit}; function Invoke-PveDeepAudit { throw 'cut off' }
+  Set-FakeClock 2; $null = Get-Thrown { Start-PveRound bf-w }; Set-Item function:Invoke-PveDeepAudit $keepAudit; $script:Jobs = ''
+  Check 'win: cut off: the record still names the old round' "$((Get-PveVm bf-w).round -eq $old)" True
+  $t = Get-Thrown { Invoke-PveRun bf-w "$sb/cfg" -SettleMinutes 0 }; $t2 = Get-Thrown { Complete-PveRun bf-w -SettleMinutes 0 }
+  Check 'win: cut off: neither run nor score touches it' "$([bool]($t -match 'was cut off')) $([bool]($t2 -match 'was cut off')) [$($script:Jobs.Trim())] $(@(Get-Content $Results).Count - $n0)" 'True True [] 0'
+  $keepWait = ${function:Wait-PveAgent}; function Wait-PveAgent { throw 'cut off' }
+  Get-ChildItem $Rounds -Directory -Filter 'bf-w-*' | Where-Object FullName -ne $old | Remove-Item -Recurse -Force
+  $null = Get-Thrown { Start-PveRound bf-w }; Set-Item function:Wait-PveAgent $keepWait
+  $t = Get-Thrown { Complete-PveRun bf-w -SettleMinutes 0 }
+  Check 'win: cut off while booting: nothing is scored' "$([bool]($t -match 'has no open round')) $(@(Get-Content $Results).Count - $n0)" 'True 0'
+  New-FakeEngine; Set-FakeClock 2; $null = Start-PveRound bf-w 3>&1; $null = Invoke-PveRun bf-w "$sb/cfg" -SettleMinutes 0 3>&1
+  Check 'win: started again, it plays and scores' "$((Last).name) $((Last).score) $(@(Get-Content $Results).Count - $n0)" 'bf-w 70 1'
 
   New-FakeVm bf-v2 madeup-v2 win11; $null = Start-PveRound bf-v2 3>&1; $script:Slept = 0; $script:FakeDefender = 'other'
   $Eng.atScore = { $Eng.down = $true; Set-FakeService Stopped $false }
@@ -264,6 +283,12 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   $t = Get-Thrown { Invoke-PveLinuxRun bfl-v1 "$sb/cfg" }
   Test-Void 'linux: stopped before paste 2' bfl-v1 $t 'before paste 2|failed|True|'
   Check 'linux: paste 2 was not run' (Test-Path "$((Last).dir)/run.out") False
+  Reset-LinuxGuest; New-FakeVm bfl-w madeup-lw debian12; $null = Start-PveLinuxRound bfl-w 3>&1; $null = Invoke-PveLinuxRun bfl-w "$sb/cfg" -SettleMinutes 0 3>&1; New-FakeEngine
+  $n0 = @(Get-Content $Results).Count; $t0 = Get-Thrown { Invoke-PveLinuxRun bfl-w "$sb/cfg" -SettleMinutes 0 }
+  $keepAudit = ${function:Invoke-PveDeepAudit}; function Invoke-PveDeepAudit { throw 'cut off' }
+  Reset-LinuxGuest; Set-FakeClock 2; $null = Get-Thrown { Start-PveLinuxRound bfl-w }; Set-Item function:Invoke-PveDeepAudit $keepAudit
+  $t = Get-Thrown { Invoke-PveLinuxRun bfl-w "$sb/cfg" -SettleMinutes 0 }; $t2 = Get-Thrown { Complete-PveLinuxRun bfl-w -SettleMinutes 0 }
+  Check 'linux: a round with a row, and one whose start was cut off, are neither run nor scored' "$([bool]($t0 -match 'has its results row already')) $([bool]($t -match 'was cut off')) $([bool]($t2 -match 'was cut off')) $(@(Get-Content $Results).Count - $n0)" 'True True True 0'
   Reset-LinuxGuest; New-FakeVm bfl-v2 madeup-lv2 debian12; $null = Start-PveLinuxRound bfl-v2 3>&1; $script:Slept = 0; $Eng.atScore = { $Eng.down = $true; Set-FakeService activating $false }
   Test-Void 'linux: file gone while settling' bfl-v2 (Get-Thrown { Invoke-PveLinuxRun bfl-v2 "$sb/cfg" }) 'while the score settled|activating|False|'
   Reset-LinuxGuest; New-FakeVm bfl-v3 madeup-lv3 debian12; $null = Start-PveLinuxRound bfl-v3 3>&1; $script:Slept = 0; $Eng.atEnd = { $Eng.down = $true; Set-FakeService inactive }
@@ -295,15 +320,15 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   '{"ts":"2026-01-01T00:00:00.1234567+00:00","name":"bf-old","scenario":"madeup-old","os":"win11","score":50,"penalties":0,"max":100,"misses":["x [fail] y: 0/5"],"note":"first pass","dir":"/nowhere"}' | Add-Content $Results
   'not json' | Add-Content $Results
   $j = python3 "$src/lab/proxmox/tools/misses.py" $Results --json 2>$null | ConvertFrom-Json
-  Check 'report: first passes only, collected twice counted once; void rows not at all' $j.rounds 12
+  Check 'report: first passes only, collected twice counted once; void rows not at all' $j.rounds 14
   Check 'report: held-out apart, totals only' "$($j.heldOut.Count) $($j.heldOut[0].score)" '2 70'
   Check 'report: platforms' (($j.platforms.PSObject.Properties.Name | Sort-Object) -join ',') 'freebsd,linux,windows'
   $f = $j.categories | Where-Object category -eq 'policies'
-  Check 'report: group points go to the missed part' "$($f.lost) $($f.missed)" '183.3 33'   # 11 rounds x (10 secpol + 2 of the group's 3 missed parts), 3 missed each
+  Check 'report: group points go to the missed part' "$($f.lost) $($f.missed)" '216.7 39'   # 13 rounds x (10 secpol + 2 of the group's 3 missed parts), 3 missed each
   $t = python3 "$src/lab/proxmox/tools/misses.py" $Results 2>$null | Out-String
   Check 'report: rounds with an incomplete audit are named and left out' "$($j.audit.incomplete) $([bool]($t -match 'WARNING: 4 round\(s\) had a deep audit that did not finish .*NOT counted here'))" '4 True'
-  Check 'report: or counted when asked' (python3 "$src/lab/proxmox/tools/misses.py" $Results --json --include-incomplete 2>$null | ConvertFrom-Json).rounds 16
-  Check 'report: coverage per platform' "$($j.audit.platforms.linux.categories.services.flagged) $($j.audit.platforms.windows.notShown -gt 0)" '3 True'
+  Check 'report: or counted when asked' (python3 "$src/lab/proxmox/tools/misses.py" $Results --json --include-incomplete 2>$null | ConvertFrom-Json).rounds 18
+  Check 'report: coverage per platform' "$($j.audit.platforms.linux.categories.services.flagged) $($j.audit.platforms.windows.notShown -gt 0)" '4 True'
   Check 'report: no ids, titles or scenario names' ([bool]($t -match 'Made up|madeup|Part 2|bf-|bfl-|debian12')) False
   # both parsers of the debug table agree
   Set-Content "$sb/debug.html" $script:Html

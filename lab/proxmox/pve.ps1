@@ -855,6 +855,22 @@ function Assert-PveEngine($V, [string]$When, [int]$RunSec, [string]$Note, [scrip
   }
   Write-Warning "$($V.name) : the scoring program did not answer 3 times $When, but the guest does not say it is gone; carrying on"
 }
+function Assert-PveOpenRound($V, [switch]$Again) {
+  # The VM record names a round only once its start step has finished. A start that is cut off leaves the record on the
+  # round before it, whose clock ran out long ago: that would write a false score. So: the round must be the VM's newest
+  # folder, and it must not have its row yet. -Again: a scored round may be collected again, but not once a new start has
+  # reverted the VM (status 'played' with a phase that is not 'settling'), and not when it is void.
+  $n = $V.name; $dir = $V.round
+  if (-not $dir) { throw "$n has no round; start one first" }
+  $new = Get-ChildItem $Rounds -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^$([regex]::Escape($n))-\d{8}-\d{6}$" } | Sort-Object Name | Select-Object -Last 1
+  if ($new -and $new.Name -gt (Split-Path $dir -Leaf)) { throw "$n : the start of its newest round ($($new.Name)) was cut off before it finished, and the VM record still names $(Split-Path $dir -Leaf). Nothing was run or scored. Start the round again (it reverts the VM first)." }
+  if ($Again) {
+    if ($V.status -eq 'played' -and $V.phase -and $V.phase -notmatch '^settling') { throw "$n has no open round: its last start did not finish, or the round is void ($($V.phase)). Nothing was scored." }
+    return
+  }
+  if (Get-PveResultRows | Where-Object { $_.dir -and (Split-Path $_.dir -Leaf) -eq (Split-Path $dir -Leaf) }) { throw "$n : the round $(Split-Path $dir -Leaf) has its results row already; start a new round to play again" }
+}
+
 function Stop-PveVoidRound($V, [string]$When, [int]$RunSec, [string]$Note, $State, [scriptblock]$Defender) {
   # Writes one void row (no score, no max: nothing counts it), sets the phase, and throws.
   $n = $V.name; $dir = $V.round
@@ -879,7 +895,7 @@ function Stop-PveVoidRound($V, [string]$When, [int]$RunSec, [string]$Note, $Stat
 function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, [string]$Note = '') {
   # Paste 2 as the student: write the config (base64, as the one-paste command does) and run CP-Run.ps1 -ForensicsDone.
   # Then wait for the score to reach max or stop moving, collect timings/errors/misses and append to results.ndjson.
-  $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir\round.json" -Raw | ConvertFrom-Json
+  $v = Get-PveVm $Name; Assert-PveOpenRound $v; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir\round.json" -Raw | ConvertFrom-Json
   $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $Config)))
   if ((Resolve-Path $Config).Path -ne [IO.Path]::GetFullPath("$dir/cp-config.psd1")) { Copy-Item $Config "$dir\cp-config.psd1" }
   $dl = $rj.deadline
@@ -898,7 +914,7 @@ function Complete-PveRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 
   # After paste 2: wait for the score to reach max or stop moving, end the round, collect, append to results.ndjson.
   # Settling presses the engine's own "Score now" (POST /score, a competitor's button) between reads, so "stopped moving"
   # means at least two more full scoring passes with the same score and $SettleMinutes with no change. Re-runnable.
-  $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir\round.json" -Raw | ConvertFrom-Json
+  $v = Get-PveVm $Name; Assert-PveOpenRound $v -Again; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir\round.json" -Raw | ConvertFrom-Json
   if (-not $RunSec -and (Test-Path "$dir\run.out")) { $RunSec = [int]((Get-Item "$dir\run.out").LastWriteTime - (Get-Item "$dir\cp-config.psd1").LastWriteTime).TotalSeconds }
   $runSec = $RunSec
   Assert-PveEngine $v 'after paste 2' $RunSec $Note { Get-PveReport $id } { Get-PveEngineState $id } { Get-PveEngineDetection $id }

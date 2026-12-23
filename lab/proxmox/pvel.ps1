@@ -644,7 +644,7 @@ function Start-PveLinuxRound([string]$Name) {
 function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes = 2, [string]$Note = '') {
   # Paste 2 as the student: write config.conf, then apply every module unattended (APPLY on stdin, CP_ASSUME_YES=1;
   # ENABLE_LOCKOUT/FORENSICS_DONE forced to yes, since no one is at a terminal). Then settle and collect.
-  $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
+  $v = Get-PveVm $Name; Assert-PveOpenRound $v; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
   # Start-PveLinuxRound pressed Start. This only catches a round whose paste 1 ran with an older copy of this script.
   # One agent timeout must not skip the Start press: retry, and refuse to apply on an unstarted round.
   $round = $null
@@ -687,7 +687,7 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
   # log + coach debug view, append results.ndjson. Each wait presses the engine's own "Score now" (POST /score, a
   # competitor's button), so the passes come from that, not from the 60 s interval. Fixes that only take effect minutes
   # after run-all.sh ends (a service that restarts late) need a longer -SettleMinutes.
-  $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
+  $v = Get-PveVm $Name; Assert-PveOpenRound $v -Again; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
   if (-not $RunSec -and (Test-Path "$dir/run.out")) { $RunSec = [int]((Get-Item "$dir/run.out").LastWriteTime - (Get-Item "$dir/config.conf").LastWriteTime).TotalSeconds }
   Assert-PveEngine $v 'after paste 2' $RunSec $Note { Get-PveLinuxReport $id } { Get-PveLinuxEngineState $id }
   Set-PvePhase $Name "settling: waiting until the score hits max or stays put $SettleMinutes min"
