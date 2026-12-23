@@ -56,6 +56,9 @@ go run -mod=vendor ./cmd/bluefire plan scenarios/ubuntu2204-easy.yaml --seed 7
 go run -mod=vendor ./cmd/bluefire types --markdown     # check kinds, as docs/CHECKS.md
 ```
 
+All of these and the container tests with one command and one table (podman or docker; no GitHub Actions): `bash tests/run-tests.sh`
+(`--linux USER@HOST` runs it on another machine over ssh).
+
 Real-host tests (need Docker, or a disposable Windows machine):
 
 ```bash

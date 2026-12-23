@@ -1,0 +1,2 @@
+# Copy to tests/local.conf (git-ignored) so that `bash tests/run-tests.sh` needs no options. A plain shell file.
+# LINUX="user@linux-host"       # has go, pwsh, python3, git, shellcheck, and podman or docker

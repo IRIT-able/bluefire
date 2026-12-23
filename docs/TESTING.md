@@ -1,5 +1,16 @@
 # Testing
 
+Everything at once, without GitHub:
+
+```bash
+bash tests/run-tests.sh                        # on a Linux host with go, pwsh, python3, shellcheck and podman or docker
+bash tests/run-tests.sh --linux USER@HOST      # from anywhere with an ssh key; copies the working tree there and cleans up
+bash tests/run-tests.sh --only go-test,fuzz    # some parts; --list names them, --logs DIR keeps the output
+```
+
+It prints one table of passed, failed and skipped parts with the reason for every skip, and exits 1 when something failed.
+`tests/local.conf` (git-ignored, see `tests/local.conf.example`) can hold the host.
+
 ## Layers
 
 | Layer | Command | What it proves |
@@ -10,6 +21,7 @@
 | Real Linux, scoreboard and coverage | `test/docker/m5.sh` | an image reports to the scoreboard, coverage mode reports a fix script as 100 %, scoring continues with the scoreboard gone |
 | Real Linux, virtual machine | `test/vm/qemu.sh <cloud-image> <scenario> <fix-script>` | the same in a real VM, plus a reboot: the engine restarts by itself and keeps its score |
 | Windows registry API | Wine, `bluefire.exe selftest --no-accounts --only win.…` | the registry-backed Windows checks against a real Win32 registry implementation |
+| Practice pipeline | `pwsh -File lab/proxmox/tests/round-records.ps1`, `python3 lab/proxmox/tests/audit-tool.py`, `bash lab/proxmox/tests/backup-collect.sh` | made-up Windows, Linux and FreeBSD rounds through the real round functions with a fake guest: what a row records, retries of the deep audit, held-out rounds; the audit matcher; what a backup copies and leaves out |
 | Real Windows | CI job `windows` (Server 2022): `bluefire selftest` and `test/windows/e2e.ps1`; `test/vm/windows/Vagrantfile` | every Windows check module's lifecycle and a full image build end to end |
 | Real Windows 11 / Server 2022, practice rounds | `lab/proxmox/` scripts (Proxmox cluster; run by hand, not in CI) | images built from tools and scenario CDs, booted from the snapshot, Start round pressed, a hardening script played, the score and the coach debug view collected. Evidence is the lab scripts and git history; the per-round results files are not in git |
 | Real FreeBSD | none recorded | `bluefire selftest` exists for FreeBSD but no run on a real FreeBSD machine is recorded here |
