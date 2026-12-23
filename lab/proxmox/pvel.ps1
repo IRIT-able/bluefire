@@ -95,7 +95,12 @@ function Send-PveBsdToolkitCd([int]$Id, [string]$Br, [string]$Commit) {
   Invoke-Pve PUT "$(Get-PveNodePath)/qemu/$Id/config" @{ ide2 = "$vol,media=cdrom" } | Out-Null
   Start-Sleep 5
   # The exit status is the copy's, not umount's: a failed copy must fail here, not as a missing toolkit later.
-  Invoke-PveGuestSh $Id "mkdir -p /mnt/cptk; umount /mnt/cptk 2>/dev/null; { mount_cd9660 /dev/cd0 /mnt/cptk && cp /mnt/cptk/cptk.tgz /home/$TplUser/.cptk.tgz && chown ${TplUser}:${TplUser} /home/$TplUser/.cptk.tgz; }; rc=`$?; umount /mnt/cptk 2>/dev/null; exit `$rc" 60 | Out-Null
+  # Right after a build the copy sometimes hangs in the guest; the same command run again works, so try three times.
+  $sh = "mkdir -p /mnt/cptk; umount -f /mnt/cptk 2>/dev/null; { mount_cd9660 /dev/cd0 /mnt/cptk && cp /mnt/cptk/cptk.tgz /home/$TplUser/.cptk.tgz && chown ${TplUser}:${TplUser} /home/$TplUser/.cptk.tgz; }; rc=`$?; umount /mnt/cptk 2>/dev/null; exit `$rc"
+  for ($i = 1; ; $i++) {
+    try { Invoke-PveGuestSh $Id $sh 60 | Out-Null; break }
+    catch { if ($i -ge 3 -or "$_" -notmatch 'still running after') { throw }; "  toolkit upload: try $i hung, trying again" | Out-Host; Start-Sleep 15 }
+  }
 }
 $LinuxOs  = [ordered]@{
   # os key = template key in pve.json; iso = vendor file in $OsIsoDir (also on colby-storage as bfl-os-<iso>)
