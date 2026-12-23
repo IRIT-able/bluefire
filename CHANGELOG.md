@@ -4,6 +4,7 @@ This file logs what changed in bluefire: the scoring engine, the check kinds, th
 
 ## Pending (not on main yet)
 
+- (pending) Audit check: a Windows audit whose findings list folds repeats into one line with a count is no longer called incomplete. The check now compares the counts in the list with the total the audit prints.
 - (pending) Engine: a Linux service that has only an init script (no unit file) is seen as running under systemd and can be stopped. It always counted as not running, so a build that must keep such a service failed its own state check.
 - (pending) Pipeline: a failed or timed-out build keeps its whole build log in `lab/proxmox/build-failures/` (git-ignored). The message only said "see above", and the log went with the VM.
 - (pending) Pipeline: the student's job on FreeBSD always finds `sudo` and `python3` in `/usr/local/bin`. When it started with the bare PATH `/usr/bin:/bin`, the audits and paste 2 stopped with "command not found". The missing folders are now added after the PATH it is given.
