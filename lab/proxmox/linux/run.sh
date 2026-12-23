@@ -32,6 +32,15 @@ for i in $(seq 120); do fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /va
 # Debian/Ubuntu: a desktop install from CD can leave the CD as an apt source; it is gone in the practice VM.
 sed -i 's|^deb cdrom:|# deb cdrom:|' /etc/apt/sources.list 2>/dev/null
 
+# The template's package lists age: once the mirror drops the versions they name, every install in the build fails (404).
+# Refresh them first. Not fatal: a build that installs nothing, or only from the tools CD's debs, works offline.
+lists=stale
+for i in 1 2 3; do
+  timeout 300 apt-get -q -o Acquire::Retries=4 -o DPkg::Lock::Timeout=120 -o APT::Update::Error-Mode=any update && { lists=fresh; break; }
+  sleep 10
+done
+[ "$lists" = fresh ] && echo 'package lists refreshed' || echo 'WARNING: package lists not refreshed; installs may fail with 404'
+
 touch /etc/bluefire-practice-vm
 rm -rf /root/bf; mkdir -p /root/bf
 cp "$TOOLS/bluefire" "$TOOLS/bluefire-engine" /root/bf/ && chmod 0755 /root/bf/bluefire /root/bf/bluefire-engine || fail 'cannot copy the bluefire binaries'
