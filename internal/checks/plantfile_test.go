@@ -34,7 +34,8 @@ func TestPlantFileStockHomeFile(t *testing.T) {
 	for _, tc := range []struct {
 		h          host.Host
 		skel, name string
-	}{{host.NewFakeFreeBSD(), "/usr/share/skel/dot.mailrc", ".mailrc"}, {host.NewFakeLinux("debian", "12"), "/etc/skel/.bashrc", ".bashrc"}} {
+	}{{host.NewFakeFreeBSD(), "/usr/share/skel/dot.mailrc", ".mailrc"}, {host.NewFakeLinux("debian", "12"), "/etc/skel/.bashrc", ".bashrc"},
+		{host.NewFakeLinux("mint", "21.3"), "/etc/skel/.config/exampleapp/servers.conf", ".config/exampleapp/servers.conf"}} {
 		h, c := tc.h, &Ctx{Host: tc.h, Stash: map[string]string{}}
 		us, _ := h.Users()
 		home := ""

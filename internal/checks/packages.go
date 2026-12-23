@@ -167,24 +167,23 @@ func sameContent(h host.Host, path string, data []byte) bool {
 }
 
 // stockHomeFile reports whether path is a start-up file in a home folder that is still exactly the copy every new
-// account gets (FreeBSD: /usr/share/skel/dot.mailrc -> ~/.mailrc; Linux: /etc/skel/.bashrc -> ~/.bashrc). Nobody has
-// written in it, so a scenario may plant its own version. An edited one is left alone.
+// account gets (FreeBSD: /usr/share/skel/dot.mailrc -> ~/.mailrc; Linux: /etc/skel/.bashrc -> ~/.bashrc, and Mint's
+// /etc/skel/.config/... -> ~/.config/...). Nobody has written in it, so a scenario may plant its own version. An edited
+// one is left alone.
 func stockHomeFile(h host.Host, path string) bool {
-	i := strings.LastIndex(path, "/")
-	if i <= 0 || !strings.HasPrefix(path[i+1:], ".") {
-		return false
-	}
 	us, _ := h.Users()
 	for _, u := range us {
-		if u.Home == path[:i] {
-			cur, err := h.ReadFile(path)
-			if err != nil {
-				return false
-			}
-			for _, skel := range []string{"/usr/share/skel/dot" + path[i+1:], "/etc/skel/" + path[i+1:]} {
-				if b, err := h.ReadFile(skel); err == nil && string(b) == string(cur) {
-					return true
-				}
+		if u.Home == "" || u.Home == "/" || !strings.HasPrefix(path, u.Home+"/.") {
+			continue
+		}
+		rel := path[len(u.Home)+1:]
+		cur, err := h.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		for _, skel := range []string{"/usr/share/skel/dot" + rel, "/etc/skel/" + rel} {
+			if b, err := h.ReadFile(skel); err == nil && string(b) == string(cur) {
+				return true
 			}
 		}
 	}
