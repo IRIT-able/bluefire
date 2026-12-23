@@ -508,6 +508,9 @@ Mint, Debian `noexec` `/run`, FreeBSD agent `PATH`), and how it exports patches.
 
 ## 12. Command reference
 
+`bf` (`lab/proxmox/bf`) wraps every action below as one command for people, scripts and any AI tool, and checks the rules itself:
+[quick start](../../docs/BF-QUICKSTART.md), [for agents](../../docs/BF-AGENTS.md), [every action](../../docs/BF-INVENTORY.md). The functions keep working as before.
+
 | Command | Does |
 |---|---|
 | `Get-PveInfo` | what the token sees: nodes, storages, bridges, ISOs |
