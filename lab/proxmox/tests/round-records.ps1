@@ -72,11 +72,11 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   $script:Html = '<table>' + (('one|forensics.question|Made up A|fail|0|10', 'two|user.unauthorized|Made up B|pass|20|20', 'three|win.secpol|Made up C|fail (locked)|0|10',
     'p1|win.registry|Part 1|pass|0|0', 'p2|win.uac|Part 2|fail|0|0', 'reg|win.registry|Made up E (MadeUpValue)|fail|0|0', 'svc|service.prohibited|Made up F `madeup-svc`|fail|0|0', 'group:g|group|Group g|fail|10|20', 'keep|service.required|Penalty|fail|-5|-5', 'ok|service.prohibited|Made up D|pass|40|40' |
     ForEach-Object { $x = $_ -split '\|'; "<tr><td>$($x[0])<br><small>$($x[1])</small><br>$($x[2])</td><td class=`"x`">$($x[3])</td><td>$($x[4])</td><td>$($x[5])</td><td>e</td><td>f</td></tr>" }) -join '') + '</table>'
-  Set-Content "$sb/bin/sudo" "#!/bin/bash`n[ `"`$1`" = -A ] && shift`nexec `"`$@`""
+  Set-Content "$sb/bin/sudo" "#!/bin/bash`necho `"`$PATH`" >'$sb/sudo-path'`n[ `"`$1`" = -A ] && shift`nexec `"`$@`""
   Set-Content "$sb/bin/systemctl" "#!/bin/bash`n[ `"`$1`" = is-active ] && cat '$sb/svc'`nexit 1"; Set-Content "$sb/bin/service" "#!/bin/bash`ngrep -q '^active' '$sb/svc'"; Set-Content "$sb/bin/chown" "#!/bin/bash`nexit 0"
   Set-Content "$sb/bin/install" "#!/bin/bash`nfor a; do case `$a in /*) mkdir -p `"`$a`";; esac; done"
   Set-Content "$sb/bin/systemd-run" "#!/bin/bash`nexec /bin/bash `"`${@: -1}`""
-  Set-Content "$sb/bin/daemon" "#!/bin/bash`nexec /bin/bash `"`${@: -1}`""; Set-Content "$sb/bin/pgrep" "#!/bin/bash`nexit 1"
+  Set-Content "$sb/bin/daemon" "#!/bin/bash`nPATH='$sb/bin':/usr/bin:/bin exec /bin/bash `"`${@: -1}`""; Set-Content "$sb/bin/pgrep" "#!/bin/bash`nexit 1"
   Set-Content "$sb/bin/wget" "#!/bin/bash`ncat '$sb/main.tar.gz'"
   bash -c "chmod +x '$sb'/bin/*"
 
@@ -276,6 +276,7 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   $script:OsType = 'other'; $script:PveBsdIds = @{}; $GuestShellL.Clear(); Reset-LinuxGuest; New-FakeVm bfl-f madeup-f freebsd15
   $null = Start-PveLinuxRound bfl-f; $null = Invoke-PveLinuxRun bfl-f "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
   Check 'freebsd: commit, hash, no overlay' "$($r.toolkitCommit) $($r.toolkitHash) $($r.overlay) $($r.score)" "$c2 $h2 False 70"
+  Check 'freebsd: a job started with a bare PATH still finds what is in /usr/local/bin' ([bool]("$(Get-Content "$sb/sudo-path")" -match "^$([regex]::Escape("$sb/bin")):/usr/bin:/bin:.*:/usr/local/bin$")) True
   Check 'freebsd: deep audit complete' "$($r.auditComplete) $($r.audit.run)/$($r.audit.expected) $($r.audit.failed -join ',')" 'True 2/2 A2'
 
   Reset-LinuxGuest; New-FakeVm bfl-v5 madeup-fv freebsd15; $null = Start-PveLinuxRound bfl-v5 3>&1; $script:Slept = 0; $Eng.atScore = { $Eng.down = $true; Set-FakeService stopped }

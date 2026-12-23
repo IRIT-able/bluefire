@@ -464,7 +464,9 @@ function Start-PveLinuxStudentJob([int]$Id, [string]$Tag, [string]$Script) {
   # Run $Script as the student in a detached systemd unit (bf-loop-<tag>), with `sudo -A` answered by a one-time askpass
   # helper (the student's own password, as a competitor would type it). Output in /run/bf-loop/<tag>.out, then .done.
   # The askpass helper must be executable, and Debian mounts /run noexec: it goes in the student's ~/.cache instead.
-  # FreeBSD: no systemd; /var/run instead of /run, and the job runs under daemon(8) as the student.
+  # FreeBSD: no systemd; /var/run instead of /run, and the job runs under daemon(8) as the student. The PATH it gets can
+  # be as short as /usr/bin:/bin, without sudo and python3 (/usr/local/bin). The missing folders go after it, so the
+  # image's own PATH still comes first.
   $bsd = Test-PveIdBsd $Id
   $d = if ($bsd) { '/var/run/bf-loop' } else { '/run/bf-loop' }; $pw = Get-PveStudentPassword; $ask = "/home/$TplUser/.cache/bf-$Tag.ask"
   Invoke-PveGuestSh $Id "install -d -m 0700 -o $TplUser -g $TplUser $d /home/$TplUser/.cache; rm -f $d/$Tag.* $ask" 60 | Out-Null
@@ -473,7 +475,7 @@ function Start-PveLinuxStudentJob([int]$Id, [string]$Tag, [string]$Script) {
 #!/usr/bin/env bash
 rm -f "`$0"
 echo $Tag >$d/step
-export SUDO_ASKPASS=$ask HOME=/home/$TplUser USER=$TplUser LOGNAME=$TplUser
+export SUDO_ASKPASS=$ask HOME=/home/$TplUser USER=$TplUser LOGNAME=$TplUser$(if ($bsd) { ' PATH="$PATH:/sbin:/usr/sbin:/usr/local/sbin:/usr/local/bin"' })
 cd ~
 {
 $Script
