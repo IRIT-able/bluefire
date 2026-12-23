@@ -336,7 +336,9 @@ def update_engine(ctx, a):
          arg('--blind-names', action='append', default=[], metavar='DIR', help='another folder with blind scenarios'), changes=True, anywhere=True, confirm=lambda a: f'Publish {a.ref} of {a.repo} to {a.onto}: it will be public.')
 def publish_(ctx, a):
     """Saves the old main as archive/<date>-<commit> on the remote, then pushes without force. Refused when any new commit holds a file that must stay
-private, the name or text of a blind scenario, a secret, or credits an AI tool. Run it where git may push. Test the branch first (bf test)."""
+private, a binary or archive, the name or text of a blind scenario, a secret, or credits an AI tool. It needs the names of the blind scenarios
+of both sides (exit 6 without them): --blind-names adds a folder. For the toolkit it also compares its texts with the scenarios' questions.
+Run it where git may push. Test the branch first (bf test)."""
     ctx.cfg.blind_names += [os.path.abspath(os.path.expanduser(d)) for d in a.blind_names]
     try:
         plan = publish.prepare(ctx.cfg, os.path.abspath(os.path.expanduser(a.repo)), a.ref, a.remote, a.onto, a.merge)
@@ -344,7 +346,9 @@ private, the name or text of a blind scenario, a secret, or credits an AI tool. 
         e.data = dict(plan=e.plan) if getattr(e, 'plan', None) else {}
         raise
     t = [f"{plan['url']} {plan['branch']}: {plan['old'][:7]} -> {plan['new'][:7]}, {plan['commits']} commit(s){', with a merge commit' if plan['merged'] else ''}",
-         f"the old {plan['branch']} is kept as tag {plan['tag']}{' (already there)' if plan['tagExists'] else ''}", f"checked against {plan['blindNamesChecked']} blind names; no problem found"]
+         f"the old {plan['branch']} is kept as tag {plan['tag']}{' (already there)' if plan['tagExists'] else ''}", f"checked against {plan['blindNamesChecked']['windows']} Windows and {plan['blindNamesChecked']['linux']} Linux blind names; no problem found"]
+    if plan.get('lookAlikes'):
+        t.append(plan['lookAlikes'])
     t += [f'look at: {w}' for w in plan['warnings'][:20]]
     if a.dry_run:
         return Result(dict(dryRun=True, plan=plan), '\n'.join(t + ['dry run: nothing was pushed']))
