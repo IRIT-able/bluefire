@@ -26,7 +26,7 @@ On a machine that is not a controller, a reading command without `--side` asks b
 | Exit | Meaning | What to do |
 |---|---|---|
 | 0 | done, or yes | go on |
-| 1 | it ran and failed, or no | `bf logs JOB`; read `error.message` or `job.why` |
+| 1 | it ran and failed, or no, or it is unknown whether it ran | read `error.message` or `job.why`, then `bf logs JOB`; for "unknown" see "Over ssh" |
 | 2 | wrong arguments, or `--yes` is missing | fix the command |
 | 3 | a rule forbids it | do not retry; `error.rule` names it, `bf rules` explains it |
 | 4 | somebody else drives this side, or the VM is being worked on | wait, or tell your person |
@@ -35,10 +35,16 @@ On a machine that is not a controller, a reading command without `--side` asks b
 | 7 | `bf wait` gave up; the job goes on | `bf wait` again |
 | 8 | the round ended as void | note it, go on with the next |
 
-Codes 2 to 6 mean that nothing was changed. The one exception is `takeover` and `handback`, which have several steps: they say which were
-done, and the same command goes on from there.
+Codes 2 to 6 mean that nothing was changed, for every command. Whatever stops half way gives 1 and says what was done: `bf build A B`
+when only A started, `takeover` and `handback` after their first step (the same command goes on from there), `publish` after the tag.
+
+**Over ssh.** On a machine that is not a controller, a lost connection is tried again by itself, and the controller runs a command only
+once. When no answer comes at all, a command that changes something gives 1 with "unknown whether it started". Look at `bf jobs`, or send the
+very same command again within an hour: the controller answers with what happened the first time, and does not run it twice.
 
 **Who you are.** `bf` recognises Claude and Grok by the process it runs under. Otherwise set it once: `export BF_OPERATOR=yourname`.
+The name `claude` belongs to the pipeline's agent, the one in tmux session `pipeline` on a controller, and cannot be given with `--as`. Any
+other Claude is `claude@<its machine>`, and needs the side to be free like everybody else.
 The first command that changes something claims the free side for you. `bf release` gives it back: do that when you stop.
 
 **Jobs.** `build`, `resume`, `start`, `run`, `score`, `reaudit` and `template` take minutes to hours. They return at once with a job:
@@ -112,12 +118,13 @@ is a replay, not a first pass. VMs 118 and 137 first need `bf snapshot VM prerep
 |---|---|
 | A build failed (`job.state` failed) | `bf logs JOB`. It says whether the cluster or the scenario was the cause; the exact text is withheld, because it names what was planted. The cluster: `bf delete VM --yes`, build again. The scenario: `bf build-log VM --save FILE` keeps the log for somebody who does not play it. Do not read FILE |
 | A build's job is gone, the VM still builds | `bf resume VM` |
-| `bf start` failed | `bf start VM` again. It reverts first |
-| `bf run` failed before a score | `bf score VM` settles and records it. The fixes are not run twice |
+| `bf start` failed or was cancelled (state `not started`) | `bf start VM` again. It reverts first. There is no round, so there is nothing to score. If it never starts: `bf void VM --reason "why" --yes` |
+| `bf run` failed before a score | `bf score VM` settles and records it. The fixes never run twice in a round, and a round never gets a second row |
 | Exit 8 | The scoring program was gone. The row says why. Build the scenario again: it still counts as unplayed |
-| The round cannot be saved | `bf void VM --reason "why" --yes` |
+| The round cannot be saved | `bf void VM --reason "why" --yes`. With a score but no row it works only when the scoring program is gone |
 | `audit.complete` is false | Play on, but say so in the note: misses may come from the audit that did not finish |
 | Exit 4, the Claude agent holds the side | You were not given this side. Tell your person |
+| Exit 6, "a PowerShell whose work cannot be read" | Somebody has a PowerShell open on the controller, or runs a script `bf` cannot find. It could be a step. Wait for its end, or tell your person |
 | Exit 6 again and again | `bf doctor` |
 
 ## Take over and hand back
@@ -125,7 +132,7 @@ is a replay, not a first pass. VMs 118 and 137 first need `bf snapshot VM prerep
 **The whole pipeline, from Claude to Grok.** A person runs this on the machine with grok-crew (a Grok session cannot make itself the owner):
 
 ```bash
-bf takeover --reason "why" --check     # what is in the way
+bf takeover --reason "why" --check     # what is in the way: leftovers of crew, or somebody who holds a side
 bf takeover --reason "why" --dry-run
 bf takeover --reason "why" --yes       # stops both Claude agents, sets the crew owner, holds both sides for grok
 bf handback --reason "why" --yes       # the way back: with a note for the agents, which start again
@@ -144,7 +151,7 @@ Do not stop the agent any other way: the watchdog starts it again within minutes
 | Update the scripts, the toolkit | `bf update scripts`, `bf update toolkit` (fast-forward only, refused while a step runs) |
 | New scoring engine for new images | `bf update engine --platform windows`, then one test build |
 | Tests | `bf test --list`, `bf test --only pipeline-bf --wait` |
-| Publish a tested branch | `bf publish REPO --ref BRANCH --dry-run`, read it, then with `--yes`. Only when your person asked for it |
+| Publish a tested branch | `bf publish REPO --ref BRANCH --dry-run`, read it, then with `--yes`. Only when your person asked for it. It needs the blind scenarios of both sides: run it where the backups are, or add `--blind-names DIR` |
 | Backups, on the PC that makes them | `bf backup status`, `bf backup check` |
 | Dashboard | `bf dashboard status`, `bf dashboard restart` |
 | Who did what | `bf history`, `bf note` |
@@ -153,4 +160,5 @@ Do not stop the agent any other way: the watchdog starts it again within minutes
 
 It writes the pipeline's own files, through the pipeline's own functions: `vms/<vm>.json`, `rounds/<vm>-<time>/`, `results.ndjson`, and a line
 in the round log after each score. The watchdog, the dashboard, `misses.py` and other agents see no difference between a round played with
-`bf` and any other. Its own files are in `~/.local/state/bf`: `jobs/<id>/` (`job.json`, `log`), `owner.json`, `history.ndjson`, `configs/`.
+`bf` and any other. Its own files are in `~/.local/state/bf`: `jobs/<id>/` (`job.json`, `log`), `owner.json`, `history.ndjson`, `configs/`,
+`requests/` (answers to commands that came over ssh, kept for 7 days).

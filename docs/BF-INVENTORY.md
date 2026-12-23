@@ -24,7 +24,7 @@ load the file, set `$RepoDir` and `$BfExe`, call the function.
 | Write the config | an agent, from the README and the reports | no help or check outside an agent | `bf config VM --example`, `--guide`, `--check FILE` |
 | Try an unpublished fix | `tools/overlay.ps1` (Windows); a local branch in `BFL_CPBRANCH` (Linux) | two ways | `bf overlay VM FILES`; `bf start VM --toolkit BRANCH` |
 | Run the fixes, settle, score | dot-source, `Invoke-PveRun` / `Invoke-PveLinuxRun` | died with the ssh session | `bf run VM CONFIG` |
-| Score again after an interruption | dot-source, `Complete-PveRun` / `Complete-PveLinuxRun` | could write a second row | `bf score VM` |
+| Score again after an interruption | dot-source, `Complete-PveRun` / `Complete-PveLinuxRun` | could write a second row, or score a void round | `bf score VM` (one row per round) |
 | Is the scoring program alive | `Assert-PveEngine`, inside the functions | no way to ask | `bf engine VM` |
 | Void a round | automatic when the scoring program is lost | none by hand: the row was typed | `bf void VM --reason "..."` |
 | Replay | `Start-PveRound` on a played VM | the rule for the old protected VMs was only in the brief | `bf start VM` |
@@ -75,7 +75,7 @@ load the file, set `$RepoDir` and `$BfExe`, call the function.
 | Update the scripts or the toolkit | `git pull` on each controller | could change files under a running step | `bf update scripts`, `bf update toolkit` |
 | New engine | `make dist`, copy by hand | the Makefile strips the Windows binaries, which Defender then removes | `bf update engine --platform P` |
 | Tests | `tests/run-tests.sh` | - | `bf test [--only PART] [--on USER@HOST]` |
-| Merge and publish | `git tag`, `git push`, by hand | the checks were in the brief | `bf publish REPO [--ref BRANCH] [--merge]` |
+| Merge and publish | `git tag`, `git push`, by hand | the checks were in the brief; `simcheck.py` for the toolkit was a script of one agent | `bf publish REPO [--ref BRANCH] [--merge]` |
 | Backups | `tools/backup/backup.ps1` on a Windows PC | no test restore as one command | `bf backup status|now|check|restore` |
 | Dashboard | the service `bf-push` | - | `bf dashboard status|preview|restart` |
 | The rules | in briefs and runbooks | each agent had to be told | `bf rules` |

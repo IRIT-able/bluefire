@@ -36,6 +36,7 @@ rule, shows what would run, and changes nothing.
 | `the round did not start`, `no score was recorded` | `bf logs`, then `bf start VM` or `bf score VM` again |
 | a round is broken for good | `bf void VM --reason "why"` |
 | `cannot check` | Proxmox or a controller did not answer. Nothing was changed; try again |
+| `unknown whether it started` | the connection was lost. `bf jobs` shows it; the same command again is safe for an hour |
 
 `bf rules` lists what it never does, whoever asks: no fourth VM, no scenario contents before the score, no delete of an unfinished or
 foreign VM, no force push.
@@ -52,7 +53,7 @@ bf doctor
 
 **On a controller** no settings are needed when the pipeline is in `~/bluefire`, the blind tree in `~/bf-round`, the toolkit in
 `~/cp-linux-hardening` and the watchdog in `~/bf-watchdog`. `bf` learns its side from the pool in `pve.json`. Other places go into
-`~/.config/bluefire/bf.json`; the settings are in [`bf.example.json`](../lab/proxmox/bf.example.json).
+`~/.config/bluefire/bf.json`, `state` only there; the settings are in [`bf.example.json`](../lab/proxmox/bf.example.json).
 
 **On any other machine** (Grok's VM, a PC) `~/.config/bluefire/bf.json` names the controllers, as ssh knows them:
 

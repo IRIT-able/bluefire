@@ -118,8 +118,8 @@ Do not commit (these are also in `.gitignore`; check with `git status` before ev
 - Tokens, API secrets, passwords, ISOs, installers (`installers/`), `debs/`, built binaries (`dist/`, `bin/`).
 - IP addresses, host names, token ids (`user@realm!name`) or competition data in any file, doc, commit
   message or PR text. Say "the cluster", "the node", "the token". Use environment variable names, never values.
-- `lab/proxmox/pve.json` is tracked from before this rule existed. Do not commit changes to it; copy
-  `pve.example.json` to `pve.json` on each host and keep your edits local.
+- `lab/proxmox/pve.json` is not tracked: each host has its own. Copy `pve.example.json` (Linux and FreeBSD side:
+  `pve-linux.example.json`) to `pve.json` and keep your edits local.
 - A co-author trailer, "Generated with" footer or any other AI-tool attribution, in commits or PR bodies.
 
 ## Commit and PR conventions
