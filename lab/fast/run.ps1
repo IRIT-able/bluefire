@@ -33,6 +33,22 @@ function Resume-WindowsUpdate {
   }
   $wuWas.Clear()
 }
+# A Server clone's first boot throws away PowerShell's precompiled .NET libraries and queues them for an idle moment. A
+# build that ends before that moment ships an image where every PowerShell start takes 1.4 s instead of 0.2-0.4 s, and a
+# scoring pass (dozens of starts) minutes instead of seconds. Compile what a fresh PowerShell loads uncompiled, now;
+# nothing to do costs one PowerShell start.
+function Complete-PowerShellNgen([bool]$Domain) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $need = @(powershell.exe -NoProfile -NonInteractive -Command {
+    param($ad)
+    Get-LocalUser -ErrorAction SilentlyContinue | Select-Object -First 1 | ConvertTo-Json -Depth 1 | Out-Null
+    if ($ad) { Import-Module ActiveDirectory -ErrorAction SilentlyContinue }
+    $native = @((Get-Process -Id $PID).Modules.ModuleName)
+    [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GlobalAssemblyCache -and $native -notcontains ($_.GetName().Name + '.ni.dll') } | ForEach-Object { $_.FullName }
+  } -args $Domain)
+  $bad = @(foreach ($a in $need) { & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\ngen.exe" install $a /nologo 2>&1 | Out-Null; if ($LASTEXITCODE) { ($a -split ',')[0] } })
+  "PowerShell libraries: $($need.Count) loaded uncompiled, compiled in $([int]$sw.Elapsed.TotalSeconds) s$(if ($bad) { "; left as they are: $($bad -join ', ')" })"
+}
 function Stop-Failed([string]$Why) { Remove-BuildExclusion; Resume-WindowsUpdate; "BF-FAILED: $Why"
   New-Item -ItemType Directory -Force C:\ProgramData\Bluefire | Out-Null; Set-Content C:\ProgramData\Bluefire\status.json '{"stage":"failed"}'   # lab/proxmox/STATUS.md
   Stop-Transcript | Out-Null; exit 1 }
@@ -46,6 +62,7 @@ $meta = Get-Content "${scen}:\meta.json" -Raw | ConvertFrom-Json
 if ($env:COMPUTERNAME -ne $meta.hostname) {
   "renaming $env:COMPUTERNAME -> $($meta.hostname)"
   Rename-Computer -NewName $meta.hostname -Force
+  Complete-PowerShellNgen $false   # before the reboot, so the promotion and the build run on it too
   Stop-Transcript | Out-Null
   Restart-Computer -Force
   exit 0
@@ -76,6 +93,7 @@ if ($meta.domain) {
   for ($i = 0; $i -lt 60; $i++) { try { Get-ADDomain -ErrorAction Stop | Out-Null; break } catch { Start-Sleep 10 } }
   try { "domain $((Get-ADDomain -ErrorAction Stop).DNSRoot) is up" } catch { Stop-Failed "Active Directory did not come up after promotion: $_" }
 }
+Complete-PowerShellNgen ([bool]$meta.domain)   # what the first boots left or the domain controller role added
 if ((Get-MpComputerStatus).IsTamperProtected) { Stop-Failed 'Tamper Protection is on in this template' }
 if ($meta.iis) { Install-WindowsFeature Web-Server, Web-Ftp-Server, Web-Mgmt-Console | Out-String }
 
