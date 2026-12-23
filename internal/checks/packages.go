@@ -109,7 +109,7 @@ func (m *pkgCheck) Revert(c *Ctx) error {
 // plantFile writes a new file, remembering which parent directories it had to create.
 func plantFile(c *Ctx, tag, path string, data []byte, mode uint32, owner string) error {
 	h := c.Host
-	stock := stockHomeFile(h, path)
+	stock := stockHomeFile(h, path) || sameContent(h, path, data)
 	if host.Exists(h, path) && !emptyMailbox(h, path) && !stock {
 		return ev2("%s already exists; refusing to overwrite it", path)
 	}
@@ -153,6 +153,17 @@ func emptyMailbox(h host.Host, path string) bool {
 	}
 	fi, err := h.Stat(path)
 	return err == nil && !fi.IsDir && fi.Size == 0
+}
+
+// sameContent reports whether path already holds exactly the content to be planted: a package's own sample file that a
+// scenario asks about (a default login, a test client). Nothing is lost by writing it, and revert leaves it there.
+func sameContent(h host.Host, path string, data []byte) bool {
+	fi, err := h.Stat(path)
+	if err != nil || fi.IsDir || fi.Size != int64(len(data)) || len(data) == 0 {
+		return false
+	}
+	cur, err := h.ReadFile(path)
+	return err == nil && string(cur) == string(data)
 }
 
 // stockHomeFile reports whether path is a start-up file in a home folder that is still exactly the copy every new

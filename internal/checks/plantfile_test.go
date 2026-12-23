@@ -64,3 +64,20 @@ func TestPlantFileStockHomeFile(t *testing.T) {
 		}
 	}
 }
+
+// A package's sample file with exactly the wanted content may be "planted"; one that differs may not. Revert keeps it.
+func TestPlantFileSameContent(t *testing.T) {
+	h := host.NewFakeLinux("debian", "12")
+	c := &Ctx{Host: h, Stash: map[string]string{}}
+	const p, body = "/etc/exampled/clients/sample", "password = example\n"
+	h.WriteFile(p, []byte(body), 0o644)
+	if err := plantFile(c, "x", p, []byte("password = other\n"), 0o600, ""); err == nil {
+		t.Error("overwrote a file with other content")
+	}
+	if err := plantFile(c, "x", p, []byte(body), 0o600, ""); err != nil {
+		t.Fatalf("identical file refused: %v", err)
+	}
+	if err := unplantFile(c, "x"); err != nil || host.ReadString(h, p) != body {
+		t.Errorf("revert lost the package's file: %v %q", err, host.ReadString(h, p))
+	}
+}
