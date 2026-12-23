@@ -590,12 +590,14 @@ function Start-PveRound([string]$Name) {
     Set-Content "$dir\report.txt" $rep
     # The forensics report is not the audit. Full-Audit walks the image and writes the P1/P2/P3 list; it takes as long as the image needs.
     Set-PvePhase $Name 'paste 1: Full-Audit (every persistence place, account, and policy)'
-    Start-PveStudentJob $id audit "cd `$HOME\Desktop\$CpDir; powershell -ExecutionPolicy Bypass -File .\Full-Audit.ps1"
-    Set-Content "$dir\audit.out" (Wait-PveStudentJob $id audit (Get-PveStepMinutes $dl 120) -Soft:$soft)
-    $aud = Invoke-PveGuest $id 'Get-Content (Get-ChildItem C:\Users\*\Desktop\Full-Audit-*.txt | Sort-Object LastWriteTime | Select-Object -Last 1).FullName -Raw -Encoding utf8; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0' 120
-    Set-Content "$dir\audit.txt" $aud
+    Invoke-PveDeepAudit $dir audit $dl -StartIt { Start-PveStudentJob $id audit "cd `$HOME\Desktop\$CpDir; powershell -ExecutionPolicy Bypass -File .\Full-Audit.ps1" } `
+      -WaitIt { Wait-PveStudentJob $id audit (Get-PveStepMinutes $dl 120) -Soft:$soft } `
+      -ReadText { Invoke-PveGuest $id '$f = Get-ChildItem C:\Users\*\Desktop\Full-Audit-*.txt | Sort-Object LastWriteTime | Select-Object -Last 1; if ($f) { Get-Content $f.FullName -Raw -Encoding utf8 }; Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0' 120 } `
+      -ReadScript { Invoke-PveGuest $id "Get-Content C:\Users\*\Desktop\$CpDir\Full-Audit.ps1 -Raw -Encoding utf8" 60 }
     $timeUp = Test-PveTimeUp $dl
   }
+  if (-not (Test-Path "$dir\audit-check.json")) { '{ "complete": false, "run": 0, "expected": 0, "why": "not run: the round time ran out first" }' | Set-Content "$dir\audit-check.json" }
+  $line = Get-PveAuditLine (Get-PveAuditCheck $dir); if ($line -match 'INCOMPLETE|UNKNOWN') { Write-Warning "$Name : $line" } else { $line }
   @{ name = $Name; vmid = $id; scenario = $v.scenario; seed = $v.seed; os = $v.os; started = $t0.ToString('o'); forensicsSec = [int]((Get-Date) - $t0).TotalSeconds
      deadline = $(if ($dl) { $dl.ToString('o') }); timeUp = $timeUp } | ConvertTo-Json | Set-Content "$dir\round.json"
   $v = Get-PveVm $Name; $v.status = 'playing'; $v.round = $dir; $v.phaseAt = (Get-Date).ToString('o')
@@ -622,7 +624,7 @@ function Get-PveToolkitManifest([int]$Id) {   # 'commit <sha>', then '<sha256> <
 if (Test-Path `$z) { `$b = [IO.File]::ReadAllBytes(`$z); if (`$b.Length -gt 40) { `$c = [Text.Encoding]::ASCII.GetString(`$b, `$b.Length - 40, 40) } }
 "commit `$c"
 Get-ChildItem `$d -Recurse -File -Force | ForEach-Object { "`$((Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash) `$(`$_.FullName.Substring(`$d.Length + 1).Replace('\', '/'))" }
-"@ 180
+"@ 90
 }
 function ConvertFrom-PveToolkitManifest([string]$Text) {   # -> @{ commit; files = path -> sha256 }
   $m = @{ commit = $null; files = [Collections.Generic.Dictionary[string, string]]::new() }
@@ -664,10 +666,85 @@ function Get-PveToolkitRecord([string]$Dir, [string]$Source) {
     overlay = $overlay; overlayFiles = @($changed | Sort-Object) }
 }
 
+# ---------- the deep read-only audit: did it finish, and what did it show? ----------
+# Full-Audit.ps1 (Windows, audit.txt), recon.sh --deep (Linux) or full-audit.sh (FreeBSD; both recon.txt). A round whose
+# audit did not run to the end is not a normal round: it is tried once more if the clock allows, and the row says so.
+# tools/audit.py takes the sections it must have from the script the guest ran, and after scoring matches every check to
+# the audit's text. Nothing here may stop a round: what cannot be read or checked is a warning and an empty field.
+function Invoke-PveAuditPy([string[]]$PyArgs) {
+  $py = @(Get-Command python3, python -CommandType Application -ErrorAction Ignore | Where-Object Source -notlike '*WindowsApps*')[0]
+  if (-not $py) { throw 'python3 is not installed on this host' }
+  $o = @(& $py.Source (Join-Path $PveDir 'tools/audit.py') @PyArgs 2>&1 | ForEach-Object { "$_" })
+  if ($LASTEXITCODE) { throw "tools/audit.py: $($o | Select-Object -Last 1)" }
+  $o
+}
+function Read-PveSoft([string]$What, [scriptblock]$Read) {   # a guest read that must not stop the round: the agent can drop out for a moment
+  for ($i = 1; $i -le 4; $i++) {
+    try { return "$((& $Read) -join "`n")" } catch { $why = $_.Exception.Message.Trim() }
+    if ($i -lt 4) { Start-Sleep 20 }
+  }
+  Write-Warning "could not read $What in the guest: $why"; ''
+}
+function Test-PveDeepAudit([string]$Dir, [string]$File, [int]$Sec) {
+  # complete is $null when it is not known, which is not the same as not complete.
+  $src = @(Get-ChildItem "$Dir/audit-script.*" -ErrorAction Ignore)[0]
+  if (-not $src) {
+    $none = -not "$(Get-Content "$Dir/$File.txt" -Raw)".Trim()
+    return [pscustomobject]@{ complete = $(if ($none) { $false }); run = 0; expected = 0; sec = $Sec; why = $(if ($none) { 'there is no audit text' } else { 'the audit script could not be read in the guest' }) }
+  }
+  try { Invoke-PveAuditPy 'verify', '--script', $src.FullName, '--audit', "$Dir/$File.txt", '--out', "$Dir/$File.out", '--sec', "$Sec" | Select-Object -Last 1 | ConvertFrom-Json }
+  catch { [pscustomobject]@{ complete = $null; sec = $Sec; why = "not checked: $($_.Exception.Message.Trim())" } }
+}
+function Invoke-PveDeepAudit([string]$Dir, [string]$File, $Deadline, [scriptblock]$StartIt, [scriptblock]$WaitIt, [scriptblock]$ReadText, [scriptblock]$ReadScript, [switch]$Started) {
+  # Writes $File.txt, $File.out, audit-script.* and audit-check.json (the best of at most two attempts).
+  $best = $null
+  for ($n = 1; $n -le 2; $n++) {
+    if ($n -eq 2) { foreach ($e in 'txt', 'out') { Move-Item "$Dir/$File.$e" "$Dir/$File-try1.$e" -Force } }
+    $at = Get-Date; $o = ''
+    try { if ($n -eq 2 -or -not $Started) { & $StartIt | Out-Null }; $o = (& $WaitIt) -join "`n" } catch { Write-Warning "the deep audit's job failed: $($_.Exception.Message.Trim())"; $o = "$_" }
+    $sec = [int]((Get-Date) - $at).TotalSeconds
+    Set-Content "$Dir/$File.out" $o
+    Set-Content "$Dir/$File.txt" (Read-PveSoft 'the deep audit' $ReadText)
+    if (-not (Test-Path "$Dir/audit-script.*")) {
+      $src = Read-PveSoft 'the audit script' $ReadScript
+      if ($src.Trim()) { Set-Content "$Dir/audit-script.$(if ($src -match '^\s*#!') { 'sh' } else { 'ps1' })" $src }
+    }
+    $c = Test-PveDeepAudit $Dir $File $sec
+    if ($n -eq 2 -and -not $c.complete -and [int]$best.run -ge [int]$c.run) { foreach ($e in 'txt', 'out') { Move-Item "$Dir/$File-try1.$e" "$Dir/$File.$e" -Force } }   # no better: keep the first
+    else { $best = $c }
+    $best | Add-Member attempts $n -Force
+    $best | ConvertTo-Json -Depth 4 | Set-Content "$Dir/audit-check.json"
+    # Not again when it is complete, when nobody can tell, when there is no audit in this toolkit, or when a second try would eat paste 2's time.
+    if ($best.complete -ne $false -or -not $best.expected -or ($Deadline -and (Get-PveStepMinutes $Deadline 0) -lt $sec / 60 + 45)) { break }
+    if ($n -eq 1) { Write-Warning "the deep audit is not complete ($($best.why): $($best.missing -join '; ')); running it once more" }
+  }
+}
+function Get-PveAuditCheck([string]$Dir) { if (Test-Path "$Dir/audit-check.json") { Get-Content "$Dir/audit-check.json" -Raw | ConvertFrom-Json } }
+function Get-PveAuditLine($C) {   # one line for the screen
+  if (-not $C) { return 'deep audit: not checked (paste 1 ran with older scripts)' }
+  if ($null -eq $C.complete) { return "deep audit: UNKNOWN, $($C.why)" }
+  $s = "$($C.run)/$($C.expected) sections, $(if ($null -ne $C.sec) { "$($C.sec) s" } else { 'time unknown' }), P1 $([int]$C.p1) / P2 $([int]$C.p2) / P3 $([int]$C.p3)"
+  $f = "$(if ($C.failed) { "; sections that reported a failure: $($C.failed -join ', ')" })$(if ($C.skipped) { "; skipped checks in: $($C.skipped -join ', ')" })"
+  if ($C.complete) { "deep audit: complete, $s$f" } else { "DEEP AUDIT INCOMPLETE, not a normal round: $($C.why); missing: $($C.missing -join '; '); $s$f" }
+}
+function Get-PveAuditCoverage($Row) {
+  # Counts per category: flagged, shown, notShown, unsure, for missed and fixed checks. The detail stays in the round folder (audit-coverage.json).
+  $a = @('coverage', $Row.dir)
+  $y = @("$RepoDir/scenarios", "$RepoDir/lab/scenarios-hand" | ForEach-Object { Join-Path $_ "$($Row.scenario).yaml" } | Where-Object { Test-Path $_ })[0]
+  if ($y -and (Test-Path $BfExe)) { $a += '--scenario', $y, '--seed', "$($Row.seed)", '--bluefire', $BfExe }
+  try { Invoke-PveAuditPy $a | Select-Object -Last 1 | ConvertFrom-Json } catch { Write-Warning "the checks were not matched to the audit: $($_.Exception.Message.Trim())"; $null }
+}
+function Get-PveCoverageLine($Row) {
+  if (-not $Row.auditCoverage) { return }
+  $n = @{ flagged = 0; shown = 0; notShown = 0; unsure = 0 }
+  foreach ($cat in $Row.auditCoverage.missed.PSObject.Properties) { foreach ($k in @($n.Keys)) { $n[$k] += $cat.Value.$k } }
+  "AUDIT COVERAGE of the misses: flagged $($n.flagged) / shown $($n.shown) / not shown $($n.notShown)$(if ($n.unsure) { " / unsure $($n.unsure) (python3 lab/proxmox/tools/audit.py show $($Row.dir), then settle)" })"
+}
+
 function Get-PveResultRows {   # results.ndjson as objects; a broken line is skipped, not fatal
   if (Test-Path $Results) { Get-Content $Results | Where-Object { $_.Trim() } | ForEach-Object { try { $_.TrimStart([char]0xFEFF) | ConvertFrom-Json } catch { } } }
 }
-function Get-PveScoredRows([string]$Scenario) { @(Get-PveResultRows | Where-Object { $_.scenario -eq $Scenario -and $null -ne $_.max -and -not $_.buildFailed -and -not $_.invalid -and $_.host -ne 'other' }) }
+function Get-PveScoredRows([string]$Scenario) { @(Get-PveResultRows | Where-Object { $_.scenario -eq $Scenario -and $null -ne $_.max -and -not $_.void -and -not $_.buildFailed -and -not $_.invalid -and $_.host -ne 'other' }) }
 function Test-PveHeldOut([string]$Scenario) { (Test-Path $HeldOutFile) -and ($Scenario -in @(Get-Content $HeldOutFile | ForEach-Object { $_.Trim() })) }
 function Set-PveHeldOut([string]$Scenario) {
   # Mark a blind scenario held-out BEFORE it is played: its rounds record only totals. Misses, the debug view and the answer key are not collected.
@@ -692,11 +769,13 @@ function Add-PveRoundFields($Row, [string]$DebugHtml, [string]$Source) {
   if ($held) { $Row.misses = @() } else { $Row.checkTypes = Get-PveCheckTypes $DebugHtml }
   $t = Get-PveToolkitRecord $Row.dir $Source
   foreach ($k in $t.Keys) { $Row[$k] = $t[$k] }
+  $Row.audit = Get-PveAuditCheck $Row.dir; $Row.auditComplete = $(if ($Row.audit) { $Row.audit.complete })   # $null = not known
+  $Row.auditCoverage = $(if (-not $held -and (Test-Path "$($Row.dir)/debug.html")) { Get-PveAuditCoverage $Row })
 }
 function Get-PveRoundLabel($Row) {
   $k = if ($Row.heldOut -and $Row.replay) { 'held-out, replay' } elseif ($Row.heldOut) { 'held-out (totals only)' } elseif ($Row.replay) { 'replay' } else { 'first pass' }
   $o = if ($null -eq $Row.overlay) { 'overlay unknown' } elseif ($Row.overlay) { "with overlay: $($Row.overlayFiles -join ', ')" } else { 'no overlay' }
-  "$k, toolkit $(if ($Row.toolkitCommit) { $Row.scriptsCommit } else { "$($Row.scriptsCommit) (not confirmed in the guest)" }), $o"
+  "$k, toolkit $(if ($Row.toolkitCommit) { $Row.scriptsCommit } else { "$($Row.scriptsCommit) (not confirmed in the guest)" }), $o; $(Get-PveAuditLine $Row.audit)"
 }
 function Get-PveCheckTypes([string]$DebugHtml) {
   # Per check type of the coach debug view: checks, missed, points lost, points possible, penalty. No ids or titles:
@@ -721,6 +800,69 @@ function Get-PveMisses([string]$DebugHtml) {
     ForEach-Object { '{0} [{1}] {2}: {3}/{4}' -f $_.Groups[1].Value, $_.Groups[4].Value, [Net.WebUtility]::HtmlDecode($_.Groups[3].Value), $_.Groups[5].Value, $_.Groups[6].Value }
 }
 
+# ---------- is the scoring program still there? ----------
+# A guest whose engine is gone (Defender quarantined it, someone removed it) never reports again. One failed read is an agent
+# blip and means nothing. Three failed reads with no good one between them, each with the guest itself saying that the
+# service is down or its file is gone, end the round as void: a row without a score. An agent that says nothing decides nothing.
+function Get-PveEngineState([int]$Id) {
+  Invoke-PveGuest $Id "`$s = Get-Service BluefireEngine -ErrorAction SilentlyContinue; @{ service = `$(if (`$s) { `"`$(`$s.Status)`" } else { 'missing' }); file = (Test-Path -LiteralPath C:\Bluefire\bluefire-engine.exe) } | ConvertTo-Json -Compress" 60 | ConvertFrom-Json
+}
+function Get-PveEngineDetection([int]$Id) {   # did Defender log a detection on the engine's own path? detected = $null: could not tell
+  Invoke-PveGuest $Id @'
+$rx = '\\Bluefire\\bluefire-engine'; $seen = $false; $hit = $null
+try {
+  $ev = @(try { Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117 } } catch { if ($_.FullyQualifiedErrorId -notmatch 'NoMatchingEventsFound') { throw } })
+  $seen = $true
+  foreach ($e in $ev) {   # newest first
+    $d = @{}; foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d["$($x.Name)"] = "$($x.'#text')" }
+    if ($d['Path'] -match $rx) { $hit = @{ at = $e.TimeCreated.ToString('o'); threat = $d['Threat Name']; action = $d['Action Name'] }; break }
+  }
+} catch { }
+if (-not $hit) { try {
+  $t = Get-MpThreatDetection | Where-Object { "$($_.Resources)" -match $rx } | Sort-Object InitialDetectionTime | Select-Object -Last 1; $seen = $true
+  if ($t) { $hit = @{ at = $t.InitialDetectionTime.ToString('o'); threat = "$((Get-MpThreat -ThreatID $t.ThreatID).ThreatName)"; action = '' } }
+} catch { } }
+@{ detected = $(if ($hit) { $true } elseif ($seen) { $false }); at = $hit.at; threat = $hit.threat; action = $hit.action } | ConvertTo-Json -Compress
+'@ 90 | ConvertFrom-Json
+}
+function Add-PveEngineMiss([hashtable]$Watch, [scriptblock]$Probe) {   # after a failed read; $true = the engine is lost. A good read resets $Watch.gone to 0.
+  $s = try { & $Probe } catch { $null }
+  if ($s) {
+    if (-not $s.file -or $s.service -notin 'Running', 'StartPending', 'active', 'activating', 'reloading') { $Watch.gone++; $Watch.state = $s } else { $Watch.gone = 0 }
+  }
+  $Watch.gone -ge 3
+}
+function Assert-PveEngine($V, [string]$When, [int]$RunSec, [string]$Note, [scriptblock]$Read, [scriptblock]$Probe, [scriptblock]$Defender) {
+  # Returns when the engine reports, or when nobody can say that it is lost (the caller goes on as before). Otherwise ends the round as void.
+  $w = @{ gone = 0 }
+  for ($i = 1; $i -le 3; $i++) {
+    if ($(try { & $Read } catch { $null })) { return }
+    if (Add-PveEngineMiss $w $Probe) { Stop-PveVoidRound $V $When $RunSec $Note $w.state $Defender }
+    if ($i -lt 3) { Start-Sleep 15 }
+  }
+  Write-Warning "$($V.name) : the scoring program did not answer 3 times $When, but the guest does not say it is gone; carrying on"
+}
+function Stop-PveVoidRound($V, [string]$When, [int]$RunSec, [string]$Note, $State, [scriptblock]$Defender) {
+  # Writes one void row (no score, no max: nothing counts it), sets the phase, and throws.
+  $n = $V.name; $dir = $V.round
+  if (Test-Path "$dir/score.json") { throw "$n : the scoring program is gone, but this round has its score already ($dir/score.json); no void row was written" }
+  $d = $null; if ($Defender) { $d = try { & $Defender } catch { $null }; if (-not $d) { $d = [pscustomobject]@{ detected = $null } } }
+  $why = "scoring program lost $When" + ": $(if (-not $State.file) { 'its file is gone' } else { 'its file is there' }), service $("$($State.service)".ToLower())" +
+    $(if (-not $Defender) { '' } elseif ($d.detected) { "; Defender logged a detection on it ($($d.threat))" } elseif ($null -eq $d.detected) { '; could not ask whether Defender detected it' } else { '; no Defender detection on it' })
+  if (-not (Get-PveResultRows | Where-Object { $_.void -and $_.dir -eq $dir })) {
+    $row = [ordered]@{
+      ts = (Get-Date).ToString('o'); name = $n; scenario = $V.scenario; seed = $V.seed; os = $V.os; void = $true; voidReason = $why; voidAt = $When
+      score = $null; points = $null; penalties = $null; max = $null; pct = $null; misses = @(); runSec = $RunSec
+      engine = [ordered]@{ service = $State.service; file = [bool]$State.file }; note = $Note; dir = $dir
+    }
+    if ($Defender) { $row.defender = $d }
+    $row | ConvertTo-Json -Compress -Depth 4 | Add-Content $Results
+  }
+  # 'played' lets Start-PveRound revert and play it again. The watchers read steps from words in the phase ('engine', 'settling', 'paste 2'): use none of them.
+  $x = Get-PveVm $n; $x.status = 'played'; $x.phase = "VOID round, no score: the scoring program is gone ($(if ($d.detected) { 'Defender detected it' } elseif (-not $State.file) { 'file missing' } else { 'service stopped' }))"; $x.phaseAt = (Get-Date).ToString('o'); Save-PveVm $x
+  throw "$n : VOID round, not a score: $why. Do not run Complete again; revert and replay it, or rebuild the image if the program is lost again."
+}
+
 function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, [string]$Note = '') {
   # Paste 2 as the student: write the config (base64, as the one-paste command does) and run CP-Run.ps1 -ForensicsDone.
   # Then wait for the score to reach max or stop moving, collect timings/errors/misses and append to results.ndjson.
@@ -729,6 +871,7 @@ function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, 
   if ((Resolve-Path $Config).Path -ne [IO.Path]::GetFullPath("$dir/cp-config.psd1")) { Copy-Item $Config "$dir\cp-config.psd1" }
   $dl = $rj.deadline
   if (Test-PveTimeUp $dl) { Write-Warning "$Name : the round's time is up; recording the score without running CP-Run"; Complete-PveRun $Name 0 $SettleMinutes $Note; return }
+  Assert-PveEngine $v 'before paste 2' 0 $Note { Get-PveReport $id } { Get-PveEngineState $id } { Get-PveEngineDetection $id }
   Save-PveToolkitManifest $dir played { Get-PveToolkitManifest $id }   # after any overlay, right before it runs
   $t1 = Get-Date
   Set-PvePhase $Name 'CP-Run (paste 2)'
@@ -745,6 +888,7 @@ function Complete-PveRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 
   $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir\round.json" -Raw | ConvertFrom-Json
   if (-not $RunSec -and (Test-Path "$dir\run.out")) { $RunSec = [int]((Get-Item "$dir\run.out").LastWriteTime - (Get-Item "$dir\cp-config.psd1").LastWriteTime).TotalSeconds }
   $runSec = $RunSec
+  Assert-PveEngine $v 'after paste 2' $RunSec $Note { Get-PveReport $id } { Get-PveEngineState $id } { Get-PveEngineDetection $id }
 
   # Background windows (app updates, features, Defender scan) keep scoring after the main run: wait until max or quiet.
   Set-PvePhase $Name "settling: run done, waiting until the score hits max or stays put $SettleMinutes min (background windows still score)"
@@ -757,14 +901,15 @@ function Complete-PveRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 
 `$errs = (Get-ChildItem C:\Users\*\Desktop\CP-Errors-*.txt -ErrorAction SilentlyContinue | Get-Content -ErrorAction SilentlyContinue) -join "``n"
 @(`$started | Where-Object { `$errs -notmatch ('===== ' + [regex]::Escape(`$_) + '\s+finished') }).Count
 "@
-  $last = $null; $since = Get-Date; $same = 0; $hardEnd = (Get-Date).AddMinutes(45); $pending = 0; $rep = $null
+  $last = $null; $since = Get-Date; $same = 0; $hardEnd = (Get-Date).AddMinutes(45); $pending = 0; $rep = $null; $watch = @{ gone = 0 }
   if ($rj.deadline -and ([datetime]$rj.deadline).AddMinutes(5) -lt $hardEnd) { $hardEnd = ([datetime]$rj.deadline).AddMinutes(5) }   # the score is final at the deadline
   while ($true) {
     # One synchronous scoring pass, then its report. A failed read keeps the last good report: one agent blip at the
-    # end must not record an empty score.
+    # end must not record an empty score. Failed reads with the engine gone end the round as void.
     $r2 = try { Invoke-PveGuest $id 'Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8640/score | Out-Null; (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8640/api/report).Content' 900 | ConvertFrom-Json } catch { $null }
-    if ($r2) {
-      $rep = $r2
+    if (-not $r2) { if (Add-PveEngineMiss $watch { Get-PveEngineState $id }) { Stop-PveVoidRound $v 'while the score settled' $RunSec $Note $watch.state { Get-PveEngineDetection $id } } }
+    else {
+      $rep = $r2; $watch.gone = 0
       $sig = "$($rep.points)/$($rep.penalties)"; if ($sig -ne $last) { $last = $sig; $since = Get-Date; $same = 0 } else { $same++ }
       if (($rep.points -ge $rep.max -and $rep.penalties -eq 0) -or $rep.time_up) { break }
       # A failed probe is "unknown", not "none": it never lets the round settle (the end that follows cannot be undone).
@@ -789,7 +934,11 @@ catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCo
 @{ code = $code; rep = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8640/api/report).Content } | ConvertTo-Json -Compress
 '@
   try { $e = Invoke-PveGuest $id $endScript 1200 | ConvertFrom-Json }
-  catch { throw "$Name : could not end the round ($($_.Exception.Message.Trim())); nothing was collected. Run Complete-PveRun $Name again" }
+  catch {
+    $why = $_.Exception.Message.Trim()
+    Assert-PveEngine $v 'when the round was ended' $RunSec $Note { Get-PveReport $id } { Get-PveEngineState $id } { Get-PveEngineDetection $id }
+    throw "$Name : could not end the round ($why); nothing was collected. Run Complete-PveRun $Name again"
+  }
   # time_up read after the end is true for every ended round: record whether the clock ran out from the settled report
   # (before the end) or the deadline itself, so a round that reached max early is not logged as timed out.
   $timeUp = [bool]$rep.time_up -or (Test-PveTimeUp $rj.deadline)
@@ -828,10 +977,10 @@ catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCo
     timings = $timings; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
   }
   Add-PveRoundFields $row $guest.debug $CpZip
-  $row | ConvertTo-Json -Compress -Depth 4 | Add-Content $Results
+  $row | ConvertTo-Json -Compress -Depth 6 | Add-Content $Results
   $v = Get-PveVm $Name; $v.status = 'played'; $v.phase = ''; Save-PveVm $v
   "$Name : $($row.score)/$($row.max) ($($row.pct)%)  round $([int]($rep.elapsed / 60)) min, run $([int]($runSec / 60)) min"
-  "Recorded as: $(Get-PveRoundLabel $row)"
+  "Recorded as: $(Get-PveRoundLabel $row)"; Get-PveCoverageLine $row
   if ($misses) { 'MISSES:'; $misses | ForEach-Object { "  $_" } }
   if (-not $noReview -and -not $held) { Save-PveAnswerKey $Name }   # the round is already ended: this fetches the key
 }

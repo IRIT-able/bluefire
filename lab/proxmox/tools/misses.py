@@ -6,6 +6,10 @@
   python3 lab/proxmox/tools/misses.py --platform linux --by week --since 2026-12-01
   python3 lab/proxmox/tools/misses.py --json                the same numbers for another program
 
+Also shows what the deep read-only audit saw of the scored checks (tools/audit.py): per platform, over time, and the categories it is
+blind to. Rounds whose deep audit did not finish are named and left out of all the numbers (--include-incomplete counts them).
+Rows from before the audit was recorded: tools/audit.py backfill, then --backfill FILE (audit-backfill.ndjson beside the results is found by itself).
+
 Prints categories, counts and points only: never a check id, a title, an account or an answer. Held-out rounds
 show their totals and nothing else. Replays are left out (--kind replay shows them instead).
 Needs only Python 3; reads files, changes nothing.
@@ -135,7 +139,7 @@ def load(files):
                         bad += 1
     if bad:
         print(f"note: {bad} unreadable line(s) skipped", file=sys.stderr)
-    rows = [r for r in rows if isinstance(r.get("max"), (int, float)) and r["max"] > 0 and not r.get("buildFailed") and not r.get("invalid") and r.get("host") != "other"]
+    rows = [r for r in rows if isinstance(r.get("max"), (int, float)) and r["max"] > 0 and not r.get("void") and not r.get("buildFailed") and not r.get("invalid") and r.get("host") != "other"]
     rows.sort(key=lambda r: r["_ts"])
     last = {}   # a round collected twice (same folder) counts once: the last line wins
     for i, r in enumerate(rows):
@@ -185,6 +189,42 @@ def types_of(row, rounds):
     return None
 
 
+def audit_of(row, extra):
+    """(audit record, coverage counts) of a round: its own fields, the backfill file, and answers settled later in the round folder."""
+    e = extra.get(row.get("dir")) or {}
+    aud, cov = row.get("audit") or e.get("audit"), row.get("auditCoverage") or e.get("auditCoverage")
+    if row.get("auditCoverage") and row.get("dir"):
+        try:
+            import audit
+            cov = audit.summary(json.loads(audit.read(os.path.join(row["dir"], "audit-coverage.json"))))
+        except (TypeError, ValueError, KeyError):
+            pass   # the folder is on another machine: the counts taken when it was scored
+    return aud if isinstance(aud, dict) else None, None if row.get("_held") else cov
+
+
+SEEN = ("flagged", "shown", "notShown", "unsure")
+
+
+def add_cov(total, cov):
+    """total[category] += counts, missed and fixed checks together; the missed ones apart in the 'm*' fields."""
+    for part in ("missed", "fixed"):
+        for cat, v in (cov.get(part) or {}).items():
+            t = total.setdefault(cat, dict.fromkeys(SEEN + tuple("m" + k for k in SEEN), 0))
+            for k in SEEN:
+                t[k] += v.get(k, 0)
+                if part == "missed":
+                    t["m" + k] += v.get(k, 0)
+
+
+def cov_sum(total):
+    t = {k: sum(v[k] for v in total.values()) for k in SEEN + tuple("m" + k for k in SEEN)}
+    clear = t["flagged"] + t["shown"] + t["notShown"]
+    t["checks"] = clear + t["unsure"]
+    t["flaggedPct"] = round(100 * t["flagged"] / clear, 1) if clear else 0.0
+    t["seenPct"] = round(100 * (t["flagged"] + t["shown"]) / clear, 1) if clear else 0.0
+    return t
+
+
 def period(ts, by):
     return ts.strftime({"day": "%Y-%m-%d", "month": "%Y-%m"}.get(by, "")) if by != "week" else "%d-W%02d" % ts.isocalendar()[:2]
 
@@ -214,6 +254,27 @@ def show(title, total):
         print(f"  {r['category']:<18}{str(r['missed']) + '/' + str(r['checks']):>12}{r['missRate']:>10.1f}%{r['lost']:>10.1f}{r['penalty']:>11}{r['share']:>14.1f}%  {'#' * round(r['share'] / 4)}")
 
 
+def show_audit(covs, covtimes, known, partial, failed, by, rounds):
+    print("\nWhat the deep read-only audit saw of the scored checks (README tasks and required things left out)")
+    if not covs:
+        print("  nothing recorded yet (older rounds: tools/audit.py backfill)")
+        return
+    print(f"  {len(known) - len(partial)} of {len(known)} round(s) checked had a complete audit" + (f"; sections that reported a failure: {', '.join(f'{k} ({v}x)' for k, v in failed.most_common(8))}" if failed else ""))
+    print(f"  {'platform':<10}{by:<12}{'rounds':>7}{'checks':>8}{'flagged':>9}{'shown':>7}{'not shown':>11}{'unsure':>8}{'flagged %':>11}{'seen %':>8}")
+    for p, ts in sorted(covtimes.items()):
+        for t, v in sorted(ts.items()):
+            c = cov_sum(v["cats"])
+            print(f"  {p:<10}{t:<12}{v['rounds']:>7}{c['checks']:>8}{c['flagged']:>9}{c['shown']:>7}{c['notShown']:>11}{c['unsure']:>8}{c['flaggedPct']:>10.1f}%{c['seenPct']:>7.1f}%")
+    print("  flagged = a finding names it, shown = in the text without a finding; the % leave out 'unsure'")
+    for p, cats in sorted(covs.items()):
+        m = cov_sum(cats)
+        if m["mflagged"] + m["mshown"] + m["mnotShown"] + m["munsure"]:
+            print(f"  {p}, missed checks only: {m['mflagged']} flagged, {m['mshown']} shown but not flagged, {m['mnotShown']} not shown, {m['munsure']} unsure")
+        blind = sorted(((v["notShown"], v["flagged"] + v["shown"] + v["notShown"], c) for c, v in cats.items() if v["notShown"]), key=lambda x: (-x[0] / x[1], -x[0]))
+        if blind:
+            print(f"  {p}, blind to (not shown/clear answers): " + ", ".join(f"{c} {n}/{d}" for n, d, c in blind))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", help="results.ndjson files (default: this checkout's)")
@@ -223,6 +284,8 @@ def main():
     ap.add_argument("--kind", choices=["first", "replay"], default="first")
     ap.add_argument("--rounds", action="append", default=[], metavar="DIR", help="folder(s) holding the round folders, for old rows whose own path is on another machine")
     ap.add_argument("--types", metavar="FILE", help="output of `bluefire types --markdown` of the engine the rounds were built with")
+    ap.add_argument("--backfill", action="append", default=[], metavar="FILE", help="output of tools/audit.py backfill, for rows without audit fields")
+    ap.add_argument("--include-incomplete", action="store_true", help="count rounds whose deep audit did not finish")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     files = a.files or [DEFAULT]
@@ -232,17 +295,40 @@ def main():
     rows = load(files)
     classify(rows)
     rows = [r for r in rows if (not a.platform or platform(r) == a.platform) and (not a.since or r["_ts"].date() >= a.since)]
+    extra = {}
+    for f in a.backfill + [os.path.join(os.path.dirname(os.path.abspath(x)), "audit-backfill.ndjson") for x in files]:
+        if os.path.isfile(f):
+            for line in open(f, encoding="utf-8"):
+                try:
+                    e = json.loads(line)
+                    extra[e["dir"]] = e
+                except (ValueError, KeyError, TypeError):
+                    pass
+        elif f in a.backfill:
+            ap.error("no such file: " + f)
+    for r in rows:
+        r["_audit"], r["_cov"] = audit_of(r, extra)
+    known = [r for r in rows if r["_kind"] == a.kind and r["_audit"] and r["_audit"].get("complete") is not None]
+    partial = [r for r in known if not r["_audit"]["complete"]]
+    if not a.include_incomplete:
+        rows = [r for r in rows if r not in partial]
     held = [r for r in rows if r["_held"] and r["_kind"] == a.kind]
     use = [r for r in rows if not r["_held"] and r["_kind"] == a.kind]
     guessed = sum(bool(r.get("_guess")) for r in use)
     secs = sections(files, a.types)
     total, plats, times, notype = new_total(), {}, {}, 0
+    covs, covtimes = {}, {}   # platform -> category -> counts; (platform, period) -> the same
     for r in use:
         p, t = platform(r), period(r["_ts"], a.by)
         tt = times.setdefault(t, dict(rounds=0, score=0, max=0, cats=new_total()))
         tt["rounds"] += 1; tt["score"] += r["score"]; tt["max"] += r["max"]
         pp = plats.setdefault(p, dict(rounds=0, score=0, max=0, cats=new_total()))
         pp["rounds"] += 1; pp["score"] += r["score"]; pp["max"] += r["max"]
+        if r["_cov"]:
+            add_cov(covs.setdefault(p, {}), r["_cov"])
+            c = covtimes.setdefault(p, {}).setdefault(t, dict(rounds=0, cats={}))
+            c["rounds"] += 1
+            add_cov(c["cats"], r["_cov"])
         types = types_of(r, a.rounds)
         if types is None:
             notype += r["score"] < r["max"]
@@ -252,13 +338,23 @@ def main():
             merge(x, c)
     pct = lambda d: round(100 * d["score"] / d["max"], 1) if d["max"] else 0.0
     heldrows = [dict(when=r["_ts"].strftime("%Y-%m-%d"), platform=platform(r), score=r["score"], max=r["max"], pct=pct(r)) for r in held]
+    failed = collections.Counter(s for r in known for s in r["_audit"].get("failed") or [])
     if a.json:
-        print(json.dumps(dict(kind=a.kind, rounds=len(use), withoutTypes=notype, categories=rows_out(total),
+        aud = dict(checked=len(known), incomplete=len(partial), incompleteCounted=a.include_incomplete, unknown=sum(r["_kind"] == a.kind and r not in known for r in rows), failedSections=dict(failed),
+                   platforms={p: dict(cov_sum(v), categories={c: dict(cov_sum({c: x})) for c, x in sorted(v.items())},
+                                      overTime={t: dict(cov_sum(x["cats"]), rounds=x["rounds"]) for t, x in sorted(covtimes[p].items())}) for p, v in sorted(covs.items())})
+        print(json.dumps(dict(audit=aud, kind=a.kind, rounds=len(use), withoutTypes=notype, categories=rows_out(total),
               platforms={k: dict(rounds=v["rounds"], pct=pct(v), categories=rows_out(v["cats"])) for k, v in sorted(plats.items())},
               overTime={k: dict(rounds=v["rounds"], pct=pct(v), categories=rows_out(v["cats"])) for k, v in sorted(times.items())}, heldOut=heldrows), indent=1))
         return
     label = "first passes" if a.kind == "first" else "replays"
     print(f"{len(use)} {label}, {sum(r['score'] for r in use)}/{sum(r['max'] for r in use)} points" + (f" ({guessed} of them old rows without a mark: the first time that scenario was scored)" if guessed else ""))
+    unknown = [r for r in rows if r["_kind"] == a.kind and not (r["_audit"] and r["_audit"].get("complete") is not None)]
+    if unknown and known:
+        print(f"Note: for {len(unknown)} round(s) here it is not known whether the deep audit finished")
+    if partial:
+        pts = ", ".join(f"{r['score']}/{r['max']}" for r in partial)
+        print(f"WARNING: {len(partial)} round(s) had a deep audit that did not finish ({pts}); " + ("they are counted here" if a.include_incomplete else "NOT counted here (--include-incomplete counts them)"))
     if not use and not held:
         print("nothing to show")
         return
@@ -274,6 +370,7 @@ def main():
     print(f"  {a.by:<12}{'rounds':>7}{'score':>8}  " + "".join(f"{c:>19}" for c in top))
     for t, v in sorted(times.items()):
         print(f"  {t:<12}{v['rounds']:>7}{pct(v):>7}%  " + "".join(f"{(v['cats'][c]['lost'] - v['cats'][c]['penalty']) / v['rounds']:>19.1f}" for c in top))
+    show_audit(covs, covtimes, known, partial, failed, a.by, len(use))
     if held:
         print("\nHeld-out rounds (totals only)")
         for h in heldrows:

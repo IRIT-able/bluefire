@@ -539,6 +539,14 @@ function Get-PveLinuxTimings([string]$Log) {
 
 function Get-PveLinuxReport([int]$Id) { Invoke-PveGuestSh $Id (Get-PveHttpCmd $Id http://127.0.0.1:8640/api/report) 60 | ConvertFrom-Json }
 
+function Get-PveLinuxEngineState([int]$Id) {   # like Get-PveEngineState
+  $svc = if (Test-PveIdBsd $Id) { 'if service bluefire_engine onestatus >/dev/null 2>&1; then echo active; else echo inactive; fi' } else { 'systemctl is-active bluefire-engine.service || true' }
+  $o = Invoke-PveGuestSh $Id "[ -f /opt/bluefire/bluefire-engine ] && echo file || echo nofile; $svc" 60
+  $f, $s = "$o" -split '\s+' | Where-Object { $_ }
+  if ($f -notin 'file', 'nofile' -or -not $s) { return }
+  [pscustomobject]@{ service = @($s)[0]; file = $f -eq 'file' }
+}
+
 function Start-PveLinuxRound([string]$Name) {
   # Revert to 'practice', boot, press Start round once the engine is ready, then paste 1 as the student: download the
   # scripts (the hardening README's own command) and run the audit. Leaves readme.txt, audit.txt and the Forensics
@@ -603,15 +611,20 @@ function Start-PveLinuxRound([string]$Name) {
   # their own log files (cp-log-*, cp-recon-* / cp-full-audit-*): run them side by side, then collect both.
   if (-not (Test-PveTimeUp $dl)) {
     Start-PveLinuxStudentJob $id audit "cd ~/$sub && sudo -A ./run-all.sh --audit"
-    if ($bsd) { Start-PveLinuxStudentJob $id recon 'cd ~/cp-linux/freebsd && sudo -A ./full-audit.sh --no-net' }
-    else { Start-PveLinuxStudentJob $id recon 'cd ~/cp-linux && if [ -x recon.sh ]; then sudo -A ./recon.sh --deep; else echo "no recon.sh in this toolkit"; fi' }
+    $deep = if ($bsd) { 'cd ~/cp-linux/freebsd && sudo -A ./full-audit.sh --no-net' } else { 'cd ~/cp-linux && if [ -x recon.sh ]; then sudo -A ./recon.sh --deep; else echo "no recon.sh in this toolkit"; fi' }
+    $deep = "s=`$(date +%s); $deep; rc=`$?; echo `"deep audit took `$((`$(date +%s) - s)) s, exit `$rc`"; (exit `$rc)"
+    Start-PveLinuxStudentJob $id recon $deep
     Set-Content "$dir/audit.out" (Wait-PveLinuxStudentJob $id audit (Get-PveStepMinutes $dl 90) -Soft:$soft)
     Set-Content "$dir/audit.txt" (Invoke-PveGuestSh $id 'f=$(ls -t /root/cp-log-*.txt 2>/dev/null | head -n1); [ -n "$f" ] && cat "$f" || true' 60)
-    Set-Content "$dir/recon.out" (Wait-PveLinuxStudentJob $id recon (Get-PveStepMinutes $dl 120) -Soft:$soft)
-    $rlog = if ($bsd) { 'cp-full-audit' } else { 'cp-recon' }
-    Set-Content "$dir/recon.txt" (Invoke-PveGuestSh $id "f=`$(ls -t /root/$rlog-*.txt 2>/dev/null | head -n1); [ -n `"`$f`" ] && cat `"`$f`" || true" 60)
+    $rlog = if ($bsd) { 'cp-full-audit' } else { 'cp-recon' }; $rsh = if ($bsd) { 'cp-linux/freebsd/full-audit.sh' } else { 'cp-linux/recon.sh' }
+    Invoke-PveDeepAudit $dir recon $dl -Started -StartIt { Start-PveLinuxStudentJob $id recon $deep } `
+      -WaitIt { Wait-PveLinuxStudentJob $id recon (Get-PveStepMinutes $dl 120) -Soft:$soft } `
+      -ReadText { Invoke-PveGuestSh $id "f=`$(ls -t /root/$rlog-*.txt 2>/dev/null | head -n1); [ -n `"`$f`" ] && cat `"`$f`" || true" 60 } `
+      -ReadScript { Invoke-PveGuestSh $id "cat /home/$TplUser/$rsh 2>/dev/null || true" 60 }
   }
   $timeUp = Test-PveTimeUp $dl
+  if (-not (Test-Path "$dir/audit-check.json")) { '{ "complete": false, "run": 0, "expected": 0, "why": "not run: the round time ran out first" }' | Set-Content "$dir/audit-check.json" }
+  $line = Get-PveAuditLine (Get-PveAuditCheck $dir); if ($line -match 'INCOMPLETE|UNKNOWN') { Write-Warning "$Name : $line" } else { $line }
   @{ name = $Name; vmid = $id; scenario = $v.scenario; seed = $v.seed; os = $v.os; started = $t0.ToString('o'); auditSec = [int]((Get-Date) - $t0).TotalSeconds
      deadline = $(if ($dl) { $dl.ToString('o') }); timeUp = $timeUp } | ConvertTo-Json | Set-Content "$dir/round.json"
   $v = Get-PveVm $Name; $v.status = 'playing'; $v.round = $dir; $v.phaseAt = (Get-Date).ToString('o')
@@ -621,6 +634,7 @@ function Start-PveLinuxRound([string]$Name) {
   "README:    $dir/readme.txt"
   "Report:    $dir/report.txt"
   "Audit:     $dir/audit.txt"
+  "Deep:      $dir/recon.txt   (the deep read-only audit; read its PRIORITISED FINDINGS before writing the config)"
   "Forensics: $dir/forensics-questions.txt"
   "Next: write config.conf from those (docs/config-from-readme-linux.md in cp-linux-hardening), then  Invoke-PveLinuxRun $Name <config.conf>"
 }
@@ -633,7 +647,10 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   # One agent timeout must not skip the Start press: retry, and refuse to apply on an unstarted round.
   $round = $null
   for ($i = 0; $i -lt 6 -and -not $round; $i++) { $round = try { Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json } catch { Start-Sleep 10; $null } }
-  if (-not $round) { throw "$Name : the engine did not answer /api/round; the round was not started" }
+  if (-not $round) {
+    Assert-PveEngine $v 'before paste 2' 0 $Note { Get-PveLinuxReport $id } { Get-PveLinuxEngineState $id }
+    throw "$Name : the engine did not answer /api/round; the round was not started"
+  }
   if ($round.gated -and -not $round.started) {
     Invoke-PveGuestSh $id "$(Get-PveHttpCmd $id http://127.0.0.1:8640/start 'team=') >/dev/null" 60 | Out-Null
     $round = Invoke-PveGuestSh $id (Get-PveHttpCmd $id http://127.0.0.1:8640/api/round) 30 | ConvertFrom-Json
@@ -670,15 +687,17 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
   # after run-all.sh ends (a service that restarts late) need a longer -SettleMinutes.
   $v = Get-PveVm $Name; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
   if (-not $RunSec -and (Test-Path "$dir/run.out")) { $RunSec = [int]((Get-Item "$dir/run.out").LastWriteTime - (Get-Item "$dir/config.conf").LastWriteTime).TotalSeconds }
+  Assert-PveEngine $v 'after paste 2' $RunSec $Note { Get-PveLinuxReport $id } { Get-PveLinuxEngineState $id }
   Set-PvePhase $Name "settling: waiting until the score hits max or stays put $SettleMinutes min"
-  $last = $null; $since = Get-Date; $same = 0; $hardEnd = (Get-Date).AddMinutes(30); $rep = $null
+  $last = $null; $since = Get-Date; $same = 0; $hardEnd = (Get-Date).AddMinutes(30); $rep = $null; $watch = @{ gone = 0 }
   if ($rj.deadline -and ([datetime]$rj.deadline).AddMinutes(5) -lt $hardEnd) { $hardEnd = ([datetime]$rj.deadline).AddMinutes(5) }   # the score is final at the deadline
   $kick = "$(Get-PveHttpCmd $id http://127.0.0.1:8640/score 'x=1') >/dev/null"
   while ($true) {
     try { Invoke-PveGuestSh $id $kick 600 | Out-Null } catch { }   # one synchronous scoring pass
     $r2 = try { Get-PveLinuxReport $id } catch { $null }   # a failed read keeps the last good report
-    if ($r2) {
-      $rep = $r2
+    if (-not $r2) { if (Add-PveEngineMiss $watch { Get-PveLinuxEngineState $id }) { Stop-PveVoidRound $v 'while the score settled' $RunSec $Note $watch.state } }
+    else {
+      $rep = $r2; $watch.gone = 0
       $sig = "$($rep.points)/$($rep.penalties)"; if ($sig -ne $last) { $last = $sig; $since = Get-Date; $same = 0 } else { $same++ }
       if (($rep.points -ge $rep.max -and $rep.penalties -eq 0) -or $rep.time_up) { break }
       if ($same -ge 2 -and ((Get-Date) - $since).TotalMinutes -ge $SettleMinutes) { break }
@@ -694,7 +713,11 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
   # An image built before the review page existed answers 404: it keeps the settled report and has no key to save.
   Set-PvePhase $Name 'ending the round (one last scoring pass), then collecting'
   try { $code = "$(Invoke-PveGuestSh $id (Get-PveHttpCodeCmd $id 'http://127.0.0.1:8640/review' 'confirm=end') 900)".Trim(); $r2 = Get-PveLinuxReport $id }
-  catch { throw "$Name : could not end the round ($($_.Exception.Message.Trim())); nothing was collected. Run Complete-PveLinuxRun $Name again" }
+  catch {
+    $why = $_.Exception.Message.Trim()
+    Assert-PveEngine $v 'when the round was ended' $RunSec $Note { Get-PveLinuxReport $id } { Get-PveLinuxEngineState $id }
+    throw "$Name : could not end the round ($why); nothing was collected. Run Complete-PveLinuxRun $Name again"
+  }
   $noReview = $code -eq '404'
   if ($noReview) { Write-Warning "$Name : this image has no review page (built before it existed): the round stays open, and there is no answer key" }
   elseif (-not $r2.ended) { throw "$Name : the engine did not end the round (HTTP $code); nothing was collected. Run Complete-PveLinuxRun $Name again" }
@@ -722,10 +745,10 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     runExit = $(if (Test-Path "$dir/run.rc") { (Get-Content "$dir/run.rc" -Raw).Trim() } else { $null })
   }
   Add-PveRoundFields $row $dbg $(if (Test-Path "$dir/toolkit.txt") { "branch $($commit -replace '@[^@]*$')" } else { $CpTarUrl })
-  $row | ConvertTo-Json -Compress -Depth 4 | Add-Content $Results
+  $row | ConvertTo-Json -Compress -Depth 6 | Add-Content $Results
   $v = Get-PveVm $Name; $v.status = 'played'; $v.phase = ''; Save-PveVm $v
   "$Name : $($row.score)/$($row.max) ($($row.pct)%)  round $([int]($rep.elapsed / 60)) min, run $([int]($RunSec / 60)) min"
-  "Recorded as: $(Get-PveRoundLabel $row)"
+  "Recorded as: $(Get-PveRoundLabel $row)"; Get-PveCoverageLine $row
   if ($misses) { 'MISSES:'; $misses | ForEach-Object { "  $_" } }
   if (-not $noReview -and -not $held) { Save-PveLinuxAnswerKey $Name }   # the round is already ended: this fetches the key
 }

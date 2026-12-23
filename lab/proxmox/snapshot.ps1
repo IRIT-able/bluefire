@@ -215,6 +215,6 @@ function Get-BfLabSnapshot([switch]$NoGuest, [switch]$StatusFile) {
     $snap.vms = @($out | Sort-Object { $_.group }, { $_.name }); $snap.templates = @($tpls)
   }
   # Scores only: misses (the missed checks and their descriptions) and seed are answer-key material and never leave this machine.
-  $snap.results = @(Get-Content $Results -ErrorAction SilentlyContinue | Select-Object -Last 6 | ForEach-Object { $_ | ConvertFrom-Json | Select-Object ts, name, scenario, score, points, penalties, max, found, scored, pct, roundSec, host })
+  $snap.results = @(Get-Content $Results -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch '"void":true' } | Select-Object -Last 6 | ForEach-Object { $_ | ConvertFrom-Json | Select-Object ts, name, scenario, score, points, penalties, max, found, scored, pct, roundSec, host })
   $snap
 }

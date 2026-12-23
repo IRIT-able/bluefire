@@ -18,8 +18,25 @@ try {
   '{ "studentPassword": "not-a-real-one" }' | Set-Content "$sb/repo/lab/practice-vms.json"
   $g = "git -C '$sb/tk' -c user.name=t -c user.email=t@t"
   Set-Content "$sb/tk/windows/CP-Run.ps1" "'v1'"; Set-Content "$sb/tk/windows/Forensics-Report.ps1" "'fr'"
-  foreach ($d in "$sb/tk", "$sb/tk/freebsd") { Set-Content "$d/run-all.sh" "#!/bin/bash`necho run `$*; echo '10:00:00 x' > `"$sb/root/cp-log-1.txt`""; Set-Content "$d/config.conf.example" 'X=1'; Set-Content "$d/full-audit.sh" "#!/bin/bash`necho fa" }
-  Set-Content "$sb/tk/recon.sh" "#!/bin/bash`necho recon"; Set-Content "$sb/tk/forensics-helpers.sh" "#!/bin/bash`necho `$1"
+  foreach ($d in "$sb/tk", "$sb/tk/freebsd") { Set-Content "$d/run-all.sh" "#!/bin/bash`necho run `$*; echo '10:00:00 x' > `"$sb/root/cp-log-1.txt`""; Set-Content "$d/config.conf.example" 'X=1'; }
+  # The deep audits: made-up scripts in the real ones' shape. $sb/break holds how many more runs stop half-way.
+  $fakeAudit = @'
+#!/bin/bash
+LOG=__SB__/root/__LOG__-$(date +%s%N).txt
+line() { printf '%s\n' "$*" | tee -a "$LOG"; }
+sec() { line "== $1 =="; }
+n=$(cat __SB__/break 2>/dev/null || echo 0)
+sec "R1 First part"; line '      /opt/made/up.sh'
+[ "$n" -gt 0 ] && { echo $((n - 1)) >__SB__/break; exit 1; }
+sec "R2 Second part"; line '[R2] [REPORT - human decision] [P1] service from no package: madeup-svc'; line '[R2] [REPORT - human decision] SECTION FAILED: made up reason'
+sec "PRIORITISED FINDINGS (P1 first)  - took 0 min"; line '    1  P1  service from no package: madeup-svc'
+line "RECON COMPLETE: all sections ran, 0 min (3 s)"
+'@.Replace("`r", '').Replace('__SB__', $sb)
+  Set-Content "$sb/tk/recon.sh" $fakeAudit.Replace('__LOG__', 'cp-recon'); Set-Content "$sb/tk/freebsd/full-audit.sh" $fakeAudit.Replace('__LOG__', 'cp-full-audit').Replace('"R1 ', '"A1 ').Replace('"R2 ', '"A2 ').Replace('RECON COMPLETE', 'AUDIT COMPLETE')
+  $rule = '=' * 100; $script:WinHead = "Full audit now  Windows  DC=False`n"
+  $script:WinParts = @("`n$rule`nACCOUNTS`n$rule`n  one`n", "`n$rule`nREGISTRY HARDENING`n$rule`n  !! P2 made-up policy off : HKLM\X\MadeUpValue = '0'`n", "`n$rule`nFLAGS (1) - paste this list back. Took 7 s. Full file: x`n$rule`n!! P2 made-up policy off : HKLM\X\MadeUpValue = '0'`n")
+  Set-Content "$sb/tk/windows/Full-Audit.ps1" "Sec 'ACCOUNTS'`nif (`$IsDC) {`n    Sec 'AD GROUPS (nested)'`n}`nSec 'REGISTRY HARDENING'`nSec `"FLAGS (`$(`$flags.Count)) - paste`""
+  Set-Content "$sb/tk/forensics-helpers.sh" "#!/bin/bash`necho `$1"
   Set-Content "$sb/tk/name with space.txt" 'x'
   bash -c "chmod +x '$sb'/tk/*.sh '$sb'/tk/freebsd/*.sh; git init -q -b main '$sb/tk' && $g add -A && $g commit -qm one && git -C '$sb/tk' branch work"
   $c1 = (git -C "$sb/tk" rev-parse main).Trim()
@@ -28,16 +45,35 @@ try {
 
   # ---------- the fake guest ----------
   $script:Eng = $null
-  function New-FakeEngine { $script:Eng = @{ started = $false; ended = $false; debugAsked = 0; points = 70; scored = 5; found = 3; max = 100 } }
+  # What can go wrong with the engine: .down = it does not answer; .blips = that many more calls fail; .atScore = runs at the first "Score now", .atEnd at the end of the round
+  function Set-FakeService([string]$State, [bool]$File = $true) {
+    New-Item -ItemType Directory -Force "$sb/opt/bluefire" | Out-Null; Set-Content "$sb/svc" $State
+    foreach ($f in 'bluefire-engine', 'bluefire-engine.exe') { if ($File) { Set-Content "$sb/opt/bluefire/$f" 'x' } else { Remove-Item "$sb/opt/bluefire/$f" -ErrorAction Ignore } }
+  }
+  function Test-FakeCall([string]$What) {
+    if ($What -match '8640/score' -and $Eng.atScore) { $x = $Eng.atScore; $Eng.atScore = $null; & $x }
+    if ($What -match '8640/review' -and $Eng.atEnd) { $x = $Eng.atEnd; $Eng.atEnd = $null; & $x }
+    if ($What -match '8640') { if ($Eng.blips -gt 0) { $Eng.blips--; throw 'connection refused' }; if ($Eng.down) { throw 'connection refused' } }
+    elseif ($script:AgentGone) { throw 'QEMU guest agent is not running' }
+  }
+  function Get-Service { $s = "$(Get-Content "$sb/svc")"; if ($s -ne 'missing') { [pscustomobject]@{ Status = $s } } }
+  function Get-MpThreatDetection { }
+  function Get-WinEvent {   # the shape of Defender's own events: one on another file (newer), one on the engine
+    if ($script:FakeDefender -eq 'none') { Write-Error 'none' -ErrorId 'NoMatchingEventsFound' -ErrorAction Stop }
+    foreach ($p in 'file:_C:\Other\bluefire.txt', $(if ($script:FakeDefender -eq 'engine') { 'file:_C:\Bluefire\bluefire-engine.exe' })) {
+      if ($p) { [pscustomobject]@{ TimeCreated = [datetime]'2026-01-01'; Xml = "<Event><EventData><Data Name='Threat Name'>Made:Up/Threat</Data><Data Name='Path'>$p</Data><Data Name='Action Name'>Quarantine</Data></EventData></Event>" } | Add-Member ScriptMethod ToXml { $this.Xml } -PassThru }
+    }
+  }
+  function New-FakeEngine { Set-FakeService active; $script:FakeDefender = 'none'; $script:AgentGone = $false; $script:Slept = 0; $script:Eng = @{ started = $false; ended = $false; debugAsked = 0; points = 70; scored = 5; found = 3; max = 100 } }
   function Get-FakeJson([string]$Url) {
     if ($Url -match '/api/round') { return @{ ready = $true; gated = $true; started = $Eng.started } | ConvertTo-Json -Compress }
     @{ points = $Eng.points; penalties = 0; max = $Eng.max; found = $Eng.found; scored = $Eng.scored; elapsed = 60; time_limit = 150; time_up = $Eng.ended; ended = $Eng.ended } | ConvertTo-Json -Compress
   }
   $script:Html = '<table>' + (('one|forensics.question|Made up A|fail|0|10', 'two|user.unauthorized|Made up B|pass|20|20', 'three|win.secpol|Made up C|fail (locked)|0|10',
-    'p1|win.registry|Part 1|pass|0|0', 'p2|win.uac|Part 2|fail|0|0', 'group:g|group|Group g|fail|10|20', 'keep|service.required|Penalty|fail|-5|-5', 'ok|service.prohibited|Made up D|pass|40|40' |
+    'p1|win.registry|Part 1|pass|0|0', 'p2|win.uac|Part 2|fail|0|0', 'reg|win.registry|Made up E (MadeUpValue)|fail|0|0', 'svc|service.prohibited|Made up F `madeup-svc`|fail|0|0', 'group:g|group|Group g|fail|10|20', 'keep|service.required|Penalty|fail|-5|-5', 'ok|service.prohibited|Made up D|pass|40|40' |
     ForEach-Object { $x = $_ -split '\|'; "<tr><td>$($x[0])<br><small>$($x[1])</small><br>$($x[2])</td><td class=`"x`">$($x[3])</td><td>$($x[4])</td><td>$($x[5])</td><td>e</td><td>f</td></tr>" }) -join '') + '</table>'
   Set-Content "$sb/bin/sudo" "#!/bin/bash`n[ `"`$1`" = -A ] && shift`nexec `"`$@`""
-  Set-Content "$sb/bin/systemctl" "#!/bin/bash`nexit 1"; Set-Content "$sb/bin/chown" "#!/bin/bash`nexit 0"
+  Set-Content "$sb/bin/systemctl" "#!/bin/bash`n[ `"`$1`" = is-active ] && cat '$sb/svc'`nexit 1"; Set-Content "$sb/bin/service" "#!/bin/bash`ngrep -q '^active' '$sb/svc'"; Set-Content "$sb/bin/chown" "#!/bin/bash`nexit 0"
   Set-Content "$sb/bin/install" "#!/bin/bash`nfor a; do case `$a in /*) mkdir -p `"`$a`";; esac; done"
   Set-Content "$sb/bin/systemd-run" "#!/bin/bash`nexec /bin/bash `"`${@: -1}`""
   Set-Content "$sb/bin/daemon" "#!/bin/bash`nexec /bin/bash `"`${@: -1}`""; Set-Content "$sb/bin/pgrep" "#!/bin/bash`nexit 1"
@@ -45,12 +81,13 @@ try {
   bash -c "chmod +x '$sb'/bin/*"
 
   . "$sb/repo/lab/proxmox/pvel.ps1"   # loads pve.ps1 too: the Linux host's own way in
-  function Start-Sleep { }
+  function Start-Sleep([double]$Seconds, [int]$Milliseconds) { $script:Slept += $Seconds }
   function Invoke-Pve([string]$Method, [string]$Path, [hashtable]$Body) { if ($Path -match '/content') { return @() }; if ($Path -match '/config$' -and $Method -eq 'GET') { return [pscustomobject]@{ ostype = $script:OsType } }; $null }
   function Wait-PveTask { }; function Stop-PveVm { }; function Wait-PveAgent { $true }; function Test-PveVmOurs { $true }
-  function Convert-FakePath([string]$S) { $S.Replace('/home/student', "$sb/home/student").Replace('/var/run/bf-loop', "$sb/run").Replace('/run/bf-loop', "$sb/run").Replace('/root/', "$sb/root/").Replace('/usr/local/bin/bash', '/bin/bash').Replace('/usr/local/bin/python3', 'python3') }
+  function Convert-FakePath([string]$S) { $S.Replace('/home/student', "$sb/home/student").Replace('/var/run/bf-loop', "$sb/run").Replace('/run/bf-loop', "$sb/run").Replace('/root/', "$sb/root/").Replace('/opt/bluefire/', "$sb/opt/bluefire/").Replace('/usr/local/bin/bash', '/bin/bash').Replace('/usr/local/bin/python3', 'python3') }
   function Write-PveGuestFile([int]$Id, [string]$Path, [string]$Text) { [IO.File]::WriteAllText((Convert-FakePath $Path), (Convert-FakePath $Text)) }
   function Invoke-PveGuestSh([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
+    Test-FakeCall $Script
     if ($Script -match '127\.0\.0\.1:8640(/\S*?)[''" ]' -or $Script -match '127\.0\.0\.1:8640(/\S+)$') {
       $u = $Matches[1]
       if ($u -match '/start') { $Eng.started = $true; return '' }
@@ -66,6 +103,8 @@ try {
   }
   function Send-PveBsdToolkitCd([int]$Id, [string]$Br, [string]$Commit) { bash -c "git -C '$CpRepo' archive --prefix=$CpDirL/ '$Br' | gzip -9 > '$sb/home/student/.cptk.tgz'" }   # the real one needs a CD drive
   function Invoke-PveGuest([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
+    Test-FakeCall $Script
+    if ($Script -match 'Get-Service BluefireEngine|Get-WinEvent') { return (& ([scriptblock]::Create($Script.Replace('C:\Bluefire\', "$sb/opt/bluefire/"))) | Out-String).Trim() }   # the real probes
     if ($Script -match '/api/round') { return Get-FakeJson '/api/round' }
     if ($Script -match '8640/start') { $Eng.started = $true; return '' }
     if ($Script -match '8640/score') { return Get-FakeJson '/api/report' }
@@ -76,11 +115,17 @@ try {
     if ($Script -match '/api/report') { return Get-FakeJson '/api/report' }
     if ($Script -match 'running in a new window') { return '0' }
     if ($Script -match 'Get-FileHash') { return (& ([scriptblock]::Create($Script.Replace('C:\Users', "$sb/Users"))) | Out-String).TrimEnd() }   # the real manifest script
+    if ($Script -match 'Full-Audit-\*') { if ($script:AgentAway) { throw 'agent is away' }; return Get-Content "$sb/Users/student/Desktop/Full-Audit-1.txt" -Raw -ErrorAction Ignore }
+    if ($Script -match 'Full-Audit\.ps1 -Raw') { return Get-Content "$sb/Users/student/Desktop/cp-linux-hardening-main/windows/Full-Audit.ps1" -Raw }
     'text'
   }
   function Start-PveStudentJob([int]$Id, [string]$Tag, [string]$Script) {
     $script:Jobs += "$Tag`n"
     if ($Tag -eq 'forensics') { bash -c "cd '$sb/Users/student/Desktop' && rm -rf cp-linux-hardening-main cp.zip && cp '$sb/main.zip' cp.zip && python3 -m zipfile -e cp.zip ."; if ($LASTEXITCODE) { throw 'fake unzip failed' } }
+    if ($Tag -eq 'audit') {
+      $n = [int](Get-Content "$sb/break" -ErrorAction Ignore); if ($n) { Set-Content "$sb/break" ($n - 1) }
+      Set-Content "$sb/Users/student/Desktop/Full-Audit-1.txt" ($WinHead + $(if ($n) { $WinParts[0] } else { $WinParts -join '' }))
+    }
     if ($Tag -eq 'run') { Set-Content "$sb/Users/student/Desktop/cp-linux-hardening-main/windows/cp-config.psd1" '@{}' }
   }
   function Wait-PveStudentJob { 'job output' }
@@ -100,6 +145,11 @@ try {
   Check 'win: hash equals toolkit-hash.sh' $r.toolkitHash $h1
   Check 'win: no overlay, first pass' "$($r.overlay) $($r.overlayFiles.Count) $($r.roundKind) $($r.firstPass) $($r.replay)" 'False 0 first True False'
   Check 'win: check types' "$($r.checkTypes.'forensics.question'.lost) $($r.checkTypes.group.lost) $($r.checkTypes.'win.uac'.partsMissed) $($r.checkTypes.'service.required'.penalty) $($r.missCount)" '10 10 1 -5 2'
+  Check 'win: deep audit complete, sections and counts' "$($r.auditComplete) $($r.audit.run)/$($r.audit.expected) $($r.audit.sec) $($r.audit.p1)/$($r.audit.p2)/$($r.audit.p3) $($r.audit.attempts) $($r.audit.failed.Count)" 'True 2/2 7 0/1/0 1 0'
+  Check 'win: coverage counts in the row, by category' "$(($r.auditCoverage.missed.PSObject.Properties.Name | Sort-Object) -join ',')" 'forensics,policies,services'
+  Check 'win: coverage detail stays in the round folder' (Test-Path "$($r.dir)/audit-coverage.json") True
+  Check 'win: old forms of the row''s fields are not text' ([bool]((Get-Content $Results -Tail 1) -match '@\{|System\.')) False
+  Check 'win: coverage said on screen' ([bool]("$out" -match 'AUDIT COVERAGE of the misses: flagged \d+ / shown \d+ / not shown \d+')) True
   Check 'win: said on screen' ([bool]("$out" -match 'first pass, toolkit \w{7}, no overlay')) True
   $null = Complete-PveRun bf-a -SettleMinutes 0 3>&1
   Check 'win: collecting again stays a first pass' (Last).roundKind first
@@ -111,11 +161,66 @@ try {
   Check 'win: overlay changes the hash, not the commit' "$($r.toolkitHash -ne $h1) $($r.toolkitCommit)" "True $c1"
   Check 'win: second round is a replay' "$($r.roundKind) $($r.firstPass) $($r.replay)" 'replay False True'
 
+  # the audit stops half-way: once is repaired by the second try, twice marks the row, and the round goes on
+  Set-Content "$sb/break" 1; New-FakeVm bf-c madeup-c win11
+  $s = Start-PveRound bf-c 3>&1; $null = Invoke-PveRun bf-c "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
+  Check 'win: incomplete audit is run again' "$($r.auditComplete) $($r.audit.attempts) $(Test-Path "$($r.dir)/audit-try1.txt") $([bool]("$s" -match 'running it once more'))" 'True 2 True True'
+  Set-Content "$sb/break" 2; New-FakeVm bf-d madeup-d win11
+  $s = Start-PveRound bf-d 3>&1; $out = Invoke-PveRun bf-d "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
+  Check 'win: still incomplete: row marked and scored' "$($r.auditComplete) $($r.audit.run)/$($r.audit.expected) $($r.audit.missing.Count) $($r.score)" 'False 1/2 2 70'
+  Check 'win: and said twice' "$([bool]("$s" -match 'DEEP AUDIT INCOMPLETE')) $([bool]("$out" -match 'DEEP AUDIT INCOMPLETE'))" 'True True'
+  $keepRep = ${function:Get-FakeJson}; $script:Short = $true
+  function Get-FakeJson([string]$Url) { $j = & $keepRep $Url | ConvertFrom-Json; if ($Url -match 'report') { $j | Add-Member deadline ((Get-Date).AddMinutes(30).ToString('o')) -Force }; $j | ConvertTo-Json -Compress }
+  $keepDl = ${function:Get-PveRoundDeadline}; function Get-PveRoundDeadline { (Get-Date).AddMinutes(30) }
+  Set-Content "$sb/break" 1; New-FakeVm bf-e madeup-e win11
+  $null = Start-PveRound bf-e 3>&1; $null = Invoke-PveRun bf-e "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
+  Check 'win: no second try when it would eat the time for paste 2' "$($r.auditComplete) $($r.audit.attempts)" 'False 1'
+  Set-Item function:Get-PveRoundDeadline $keepDl; Set-Item function:Get-FakeJson $keepRep; Remove-Item "$sb/break"
+  $script:AgentAway = $true; New-FakeVm bf-g madeup-g win11
+  $null = Start-PveRound bf-g 3>&1; $null = Invoke-PveRun bf-g "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last; $script:AgentAway = $false
+  Check 'win: audit text cannot be fetched: the round still counts its score, not its audit' "$($r.auditComplete) $($r.score)" 'False 70'
+
+  # ---------- the engine is lost, or only looks like it ----------
+  function Get-Thrown([scriptblock]$Do) { try { $null = & $Do 3>&1; 'did not throw' } catch { "$_" } }
+  function Test-Void([string]$What, [string]$Name, [string]$Thrown, [string]$Want) {   # $Want: 'voidAt|service|file|detected'
+    $r = Last; $p = (Get-PveVm $Name)
+    Check "$What" "$($r.void) [$($r.score)] [$($r.max)] $($r.voidAt)|$($r.engine.service)|$($r.engine.file)|$($r.defender.detected)" "True [] [] $Want"
+    Check "${What}: thrown, phase clear, no step word in it, playable again" "$([bool]($Thrown -match 'VOID round, not a score')) $($p.status) $([bool]($p.phase -match '^VOID round, no score')) $([bool]($p.phase -match 'engine|settling|paste|hung|reverting|ending'))" 'True played True False'
+    Check "${What}: under 3 minutes of waiting" ($script:Slept -lt 180) True
+  }
+  New-FakeVm bf-v1 madeup-v1 win11; $null = Start-PveRound bf-v1 3>&1
+  $script:Slept = 0; $script:Jobs = ''; $Eng.down = $true; Set-FakeService Stopped $false; $script:FakeDefender = 'engine'
+  $t = Get-Thrown { Invoke-PveRun bf-v1 "$sb/cfg" }
+  Test-Void 'win: quarantined before paste 2' bf-v1 $t 'before paste 2|Stopped|False|True'
+  Check 'win: paste 2 was not run; the threat is named' "[$($script:Jobs.Trim())] $((Last).defender.threat) $((Last).defender.action)" '[] Made:Up/Threat Quarantine'
+  $n0 = @(Get-Content $Results).Count; $script:Slept = 0; $t = Get-Thrown { Complete-PveRun bf-v1 }
+  Check 'win: collecting a lost round again adds no second row' "$(@(Get-Content $Results).Count - $n0) $([bool]($t -match 'VOID'))" '0 True'
+  New-FakeVm bf-v1 madeup-v1 win11; $null = Start-PveRound bf-v1 3>&1; $null = Invoke-PveRun bf-v1 "$sb/cfg" -SettleMinutes 0 3>&1
+  Check 'win: a void round is not a first pass: the next one is' "$((Last).roundKind) $((Last).score)" 'first 70'
+
+  New-FakeVm bf-v2 madeup-v2 win11; $null = Start-PveRound bf-v2 3>&1; $script:Slept = 0; $script:FakeDefender = 'other'
+  $Eng.atScore = { $Eng.down = $true; Set-FakeService Stopped $false }
+  Test-Void 'win: lost while settling, Defender hit another file' bf-v2 (Get-Thrown { Invoke-PveRun bf-v2 "$sb/cfg" }) 'while the score settled|Stopped|False|False'
+  New-FakeVm bf-v3 madeup-v3 win11; $null = Start-PveRound bf-v3 3>&1; $script:Slept = 0
+  $Eng.atEnd = { $Eng.down = $true; Set-FakeService missing }
+  Test-Void 'win: lost when the round was ended' bf-v3 (Get-Thrown { Invoke-PveRun bf-v3 "$sb/cfg" -SettleMinutes 0 }) 'when the round was ended|missing|True|False'
+  New-FakeVm bf-v4 madeup-v4 win11; $null = Start-PveRound bf-v4 3>&1; $Eng.atScore = { $Eng.blips = 5 }
+  $null = Invoke-PveRun bf-v4 "$sb/cfg" -SettleMinutes 0 3>&1
+  Check 'win: five failed reads with the service running are only a blip' "$((Last).name) $((Last).score) [$((Last).void)]" 'bf-v4 70 []'
+  New-FakeVm bf-v5 madeup-v5 win11; $null = Start-PveRound bf-v5 3>&1; $Eng.atScore = { $Eng.blips = 2; Set-FakeService Stopped }
+  $null = Invoke-PveRun bf-v5 "$sb/cfg" -SettleMinutes 0 3>&1
+  Check 'win: two reads with the service down (a restart) are only a blip' "$((Last).name) $((Last).score)" 'bf-v5 70'
+  New-FakeVm bf-v6 madeup-v6 win11; $null = Start-PveRound bf-v6 3>&1; $Eng.atScore = { $Eng.blips = 5; $script:AgentGone = $true; Set-FakeService Stopped $false }
+  $realDate = ${function:Add-PveEngineMiss}; function Add-PveEngineMiss([hashtable]$Watch, [scriptblock]$Probe) { $x = & $realDate $Watch $Probe; if ($Eng.blips -le 0) { $script:AgentGone = $false; Set-FakeService Running }; $x }
+  $null = Invoke-PveRun bf-v6 "$sb/cfg" -SettleMinutes 0 3>&1; Set-Item function:Add-PveEngineMiss $realDate
+  Check 'win: an agent that says nothing decides nothing' "$((Last).name) $((Last).score)" 'bf-v6 70'
+
   # held-out: totals only
   $null = Set-PveHeldOut madeup-held; New-FakeVm bf-h madeup-held ws2022
   $null = Start-PveRound bf-h; $out = Invoke-PveRun bf-h "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
   Check 'win held-out: totals only' "$($r.score)/$($r.max) $($r.roundKind) $($r.heldOut) $($r.misses.Count) $($r.checkTypes) $($r.missCount)" '70/100 held-out True 0  2'
   Check 'win held-out: debug view never fetched, no key, nothing shown' "$($Eng.debugAsked) $(Test-Path "$($r.dir)/debug.html") $(Test-Path "$sb/repo/coach-keys/bf-h.key.html") $([bool]("$out" -match 'MISSES'))" '0 False False False'
+  Check 'win held-out: audit completeness yes, coverage no' "$($r.auditComplete) [$($r.auditCoverage)] $(Test-Path "$($r.dir)/audit-coverage.json")" 'True [] False'
   Check 'held-out refused once scored' $(try { $null = Set-PveHeldOut madeup-a; 'allowed' } catch { 'refused' }) refused
 
   # the guest cannot say what it has: the round is still recorded, and says so
@@ -132,11 +237,20 @@ try {
   Check 'linux main: commit and hash' "$($r.toolkitCommit) $($r.toolkitHash) $($r.scriptsCommit)" "$c1 $h1 $($c1.Substring(0, 7))"
   Check 'linux main: no overlay, first' "$($r.overlay) $($r.roundKind)" 'False first'
   Check 'linux: archive cleaned up' (Test-Path "$sb/home/student/.cptk.tgz") False
-  Check 'linux: toolkit still ran (audit, recon)' "$(Get-Content "$($r.dir)/recon.out") $([bool](Get-Content "$($r.dir)/run.out" | Where-Object { $_ -match 'run --apply' }))" 'recon True'
+  Check 'linux: toolkit still ran (audit, recon)' "$([bool](Get-Content "$($r.dir)/recon.out" | Where-Object { $_ -match 'deep audit took \d+ s, exit 0' })) $([bool](Get-Content "$($r.dir)/run.out" | Where-Object { $_ -match 'run --apply' }))" 'True True'
+  Check 'linux: deep audit complete; its failed section is named' "$($r.auditComplete) $($r.audit.run)/$($r.audit.expected) $($r.audit.sec) $($r.audit.p1) $($r.audit.failed -join ',')" 'True 2/2 3 1 R2'
+  Check 'linux: a finding that names the target counts as flagged' "$($r.auditCoverage.missed.services.flagged) $($r.auditCoverage.flaggedP.P1)" '1 1'
+  Reset-LinuxGuest; Set-Content "$sb/break" 1; New-FakeVm bfl-b madeup-m debian12
+  $null = Start-PveLinuxRound bfl-b 3>&1; $null = Invoke-PveLinuxRun bfl-b "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
+  Check 'linux: incomplete audit is run again' "$($r.auditComplete) $($r.audit.attempts)" 'True 2'
+  Reset-LinuxGuest; Set-Content "$sb/break" 2; New-FakeVm bfl-c madeup-n debian12
+  $null = Start-PveLinuxRound bfl-c 3>&1; $null = Invoke-PveLinuxRun bfl-c "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
+  Check 'linux: still incomplete: marked, scored' "$($r.auditComplete) $($r.audit.run)/$($r.audit.expected) $($r.score)" 'False 1/2 70'
+  Remove-Item "$sb/break"
 
   (Get-PveCfg).cpBranch = 'work'; Reset-LinuxGuest; New-FakeEngine
   $null = Start-PveLinuxRound bfl-a
-  Set-Content "$sb/tk/recon.sh" "#!/bin/bash`necho recon2"; bash -c "git -C '$sb/tk' checkout -q work && $g commit -qam two"; $c2 = (git -C "$sb/tk" rev-parse work).Trim()
+  Add-Content "$sb/tk/recon.sh" '# a later fix'; bash -c "git -C '$sb/tk' checkout -q work && $g commit -qam two"; $c2 = (git -C "$sb/tk" rev-parse work).Trim()
   $null = Invoke-PveLinuxRun bfl-a "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
   $h2 = (bash "$src/lab/proxmox/tools/toolkit-hash.sh" work "$sb/tk").Split(' ')[1]
   Check 'linux branch: the commit paste 2 played' "$($r.toolkitCommit) $($r.toolkitHash) $($r.scriptsCommit)" "$c2 $h2 work@$($c2.Substring(0, 7))"
@@ -146,21 +260,40 @@ try {
   $null = Start-PveLinuxRound bfl-h; $null = Invoke-PveLinuxRun bfl-h "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
   Check 'linux held-out: totals only' "$($r.score)/$($r.max) $($r.roundKind) $($r.misses.Count) $($r.checkTypes) $($Eng.debugAsked) $(Test-Path "$($r.dir)/debug.html")" '70/100 held-out 0  0 False'
 
+  Reset-LinuxGuest; New-FakeVm bfl-v1 madeup-lv1 debian12; $null = Start-PveLinuxRound bfl-v1 3>&1; $script:Slept = 0; $Eng.down = $true; Set-FakeService failed
+  $t = Get-Thrown { Invoke-PveLinuxRun bfl-v1 "$sb/cfg" }
+  Test-Void 'linux: stopped before paste 2' bfl-v1 $t 'before paste 2|failed|True|'
+  Check 'linux: paste 2 was not run' (Test-Path "$((Last).dir)/run.out") False
+  Reset-LinuxGuest; New-FakeVm bfl-v2 madeup-lv2 debian12; $null = Start-PveLinuxRound bfl-v2 3>&1; $script:Slept = 0; $Eng.atScore = { $Eng.down = $true; Set-FakeService activating $false }
+  Test-Void 'linux: file gone while settling' bfl-v2 (Get-Thrown { Invoke-PveLinuxRun bfl-v2 "$sb/cfg" }) 'while the score settled|activating|False|'
+  Reset-LinuxGuest; New-FakeVm bfl-v3 madeup-lv3 debian12; $null = Start-PveLinuxRound bfl-v3 3>&1; $script:Slept = 0; $Eng.atEnd = { $Eng.down = $true; Set-FakeService inactive }
+  Test-Void 'linux: lost when the round was ended' bfl-v3 (Get-Thrown { Invoke-PveLinuxRun bfl-v3 "$sb/cfg" -SettleMinutes 0 }) 'when the round was ended|inactive|True|'
+  Reset-LinuxGuest; New-FakeVm bfl-v4 madeup-lv4 debian12; $null = Start-PveLinuxRound bfl-v4 3>&1; $Eng.atScore = { $Eng.blips = 9 }
+  $null = Invoke-PveLinuxRun bfl-v4 "$sb/cfg" -SettleMinutes 0 3>&1
+  Check 'linux: failed reads with the service running are only a blip' "$((Last).name) $((Last).score) [$((Last).void)]" 'bfl-v4 70 []'
+
   # FreeBSD: other ostype, toolkit from the CD, freebsd/ folder
   $script:OsType = 'other'; $script:PveBsdIds = @{}; $GuestShellL.Clear(); Reset-LinuxGuest; New-FakeVm bfl-f madeup-f freebsd15
   $null = Start-PveLinuxRound bfl-f; $null = Invoke-PveLinuxRun bfl-f "$sb/cfg" -SettleMinutes 0 3>&1; $r = Last
   Check 'freebsd: commit, hash, no overlay' "$($r.toolkitCommit) $($r.toolkitHash) $($r.overlay) $($r.score)" "$c2 $h2 False 70"
+  Check 'freebsd: deep audit complete' "$($r.auditComplete) $($r.audit.run)/$($r.audit.expected) $($r.audit.failed -join ',')" 'True 2/2 A2'
+
+  Reset-LinuxGuest; New-FakeVm bfl-v5 madeup-fv freebsd15; $null = Start-PveLinuxRound bfl-v5 3>&1; $script:Slept = 0; $Eng.atScore = { $Eng.down = $true; Set-FakeService stopped }
+  Test-Void 'freebsd: service stopped while settling' bfl-v5 (Get-Thrown { Invoke-PveLinuxRun bfl-v5 "$sb/cfg" }) 'while the score settled|inactive|True|'
 
   # ---------- the report on these rows, and on old ones ----------
   '{"ts":"2026-01-01T00:00:00.1234567+00:00","name":"bf-old","scenario":"madeup-old","os":"win11","score":50,"penalties":0,"max":100,"misses":["x [fail] y: 0/5"],"note":"first pass","dir":"/nowhere"}' | Add-Content $Results
   'not json' | Add-Content $Results
   $j = python3 "$src/lab/proxmox/tools/misses.py" $Results --json 2>$null | ConvertFrom-Json
-  Check 'report: first passes only, collected twice counted once' $j.rounds 5
+  Check 'report: first passes only, collected twice counted once; void rows not at all' $j.rounds 12
   Check 'report: held-out apart, totals only' "$($j.heldOut.Count) $($j.heldOut[0].score)" '2 70'
   Check 'report: platforms' (($j.platforms.PSObject.Properties.Name | Sort-Object) -join ',') 'freebsd,linux,windows'
   $f = $j.categories | Where-Object category -eq 'policies'
-  Check 'report: group points go to the missed part' "$($f.lost) $($f.missed)" '80 8'   # 4 rounds x (10 secpol + 10 group)
+  Check 'report: group points go to the missed part' "$($f.lost) $($f.missed)" '183.3 33'   # 11 rounds x (10 secpol + 2 of the group's 3 missed parts), 3 missed each
   $t = python3 "$src/lab/proxmox/tools/misses.py" $Results 2>$null | Out-String
+  Check 'report: rounds with an incomplete audit are named and left out' "$($j.audit.incomplete) $([bool]($t -match 'WARNING: 4 round\(s\) had a deep audit that did not finish .*NOT counted here'))" '4 True'
+  Check 'report: or counted when asked' (python3 "$src/lab/proxmox/tools/misses.py" $Results --json --include-incomplete 2>$null | ConvertFrom-Json).rounds 16
+  Check 'report: coverage per platform' "$($j.audit.platforms.linux.categories.services.flagged) $($j.audit.platforms.windows.notShown -gt 0)" '3 True'
   Check 'report: no ids, titles or scenario names' ([bool]($t -match 'Made up|madeup|Part 2|bf-|bfl-|debian12')) False
   # both parsers of the debug table agree
   Set-Content "$sb/debug.html" $script:Html
