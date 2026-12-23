@@ -160,13 +160,15 @@ running: the build reads the scenario files and `dist/` from the working tree.
 ```powershell
 Start-PveLinuxRound <name>
 #   revert to 'practice', boot, press Start round, save README + forensics questions,
-#   paste 1 as student: download the toolkit, forensics report, audit, recon
+#   paste 1 as student: download the toolkit, forensics report, audit, and the deep audit (recon.sh --deep / full-audit.sh),
+#   which must run to the end: checked, tried once more if the clock allows, and marked in the row if it still did not
 #   -> lab/proxmox/rounds/<name>-<time>/ readme.txt, forensics-questions.txt, report.txt, audit.txt, recon.txt
 # write config.conf (below)
 Invoke-PveLinuxRun <name> <config.conf> -Note '<what this run tests>'
 #   paste 2 as student: config.conf, forensics-answer.py --apply, run-all.sh --apply; waits for the score to settle,
 #   collects run.out, cp-log.txt, cp-errors.txt, score.json, debug.html, then appends results.ndjson
 Complete-PveLinuxRun <name> [RunSec] [SettleMinutes] [Note]   # re-collect, e.g. after the wait timed out
+#   'VOID round, not a score' = the scoring service was lost (RUNBOOK section 4): the row has no score; revert and play again
 Remove-PveVm <name>                                           # takes the NAME, not the VMID
 ```
 
@@ -270,7 +272,7 @@ Use it for scenarios written specifically to beat the toolkit.
 
 After every round:
 1. `results.ndjson` gets one line per run automatically: name, score/max/%, penalties, errors, runSec, timings,
-   misses, `scriptsCommit`, note, the toolkit's hash, first pass / replay / held-out, and misses per check type (RUNBOOK section 5).
+   misses, `scriptsCommit`, note, the toolkit's hash, first pass / replay / held-out, misses per check type, whether the deep audit finished, and what it showed of the scored checks (RUNBOOK section 5).
 2. In the round log (a private notes file, outside git), write:
    - scenario, OS and seed;
    - score and first-pass %;

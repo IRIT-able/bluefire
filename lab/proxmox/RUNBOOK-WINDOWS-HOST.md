@@ -191,6 +191,8 @@ One JSON object per line, appended by `Invoke-PveRun` / `Complete-PveRun`, then 
 | `scriptsCommit`, `toolkitHash`, `overlay` | the hardening-scripts commit the guest downloaded, the hash of what it played, and whether an overlay changed it (RUNBOOK section 5) |
 | `note` | what the run was (e.g. "BLIND first pass", "REPLAY after fixes", "regression sweep") |
 | `roundKind`, `firstPass`, `replay`, `heldOut` | set by the pipeline since 2026-12-23; older rows have some of them added by hand |
+| `auditComplete`, `audit`, `auditCoverage` | did Full-Audit.ps1 finish, its sections and findings, and how many scored checks it flagged, showed or did not show (RUNBOOK section 5) |
+| `void`, `voidReason`, `defender` | the scoring program was lost, so there is no score: the row counts for nothing (RUNBOOK section 5) |
 | added by hand | `blind` (boolean), `missCauses` (miss id → cause), `fixCommit` |
 
 Report each round in one line: scenario, score, run time, misses (or "none").
@@ -212,6 +214,7 @@ Every fix in this table is on `main` (as of 2026-12-16, `48c3cc0`).
 | A reverted VM hangs on its first boot (0% CPU, memory full, agent silent) | Unknown, occasional | `Start-PveRound` reverts and boots once more. |
 | Overlay or temp-file write fails: "being used by another process" | A timed-out agent file-open keeps that guest file locked | Use a new temp file name for every write (`tools/overlay.ps1` does). |
 | Overlay seems to have no effect | The round's own script download finished after the overlay and replaced the files | Overlay only after `Start-PveRound` has fully returned. Check the hash it prints; re-run `rereport.ps1` and look for the new evidence. |
+| `VOID round, not a score` | The scoring program is gone: Defender quarantined it, or its service was stopped | The row's `voidReason` and `defender` say which. `Start-PveRound` again (it reverts); if it is lost again, rebuild the image. No Defender exclusions. |
 | Score keeps rising after the run "finished" | Background windows (app updates, a 20-min LibreOffice MSI) still working | `Complete-PveRun` waits for every window the run started (except the Defender scan), then for the score to stand still for 3 min and at least two forced scoring passes (`-SettleMinutes` for longer). |
 | Wireshark/Npcap or Nmap installer hangs a build | Npcap's installer waits for a click | Nmap is planted as a portable zip. If a build sits on a `Wireshark-*.exe` / Npcap step for more than 20 min, stop it and report it to the scenario author. |
 | Two silent uninstallers started together: the second program stays installed | NSIS uninstallers collide | The toolkit runs silent uninstallers one at a time (cp-linux-hardening `Uninstall-App`). |

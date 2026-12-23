@@ -184,7 +184,8 @@ Per practice VM. A Server round is about 10 to 15 minutes to final score; allow 
    and memory from `pve.json`, boots, waits for the engine's first scoring pass, presses **Start round**
    (`POST /start` on the guest's loopback, no team ID), saves the README, then as `student` downloads the toolkit **from the
    pushed branch named in `$CpZip`** (not from the host's local checkout, so pull/push before the round, or use the
-   overlay tools below) and runs `Forensics-Report.ps1`. Output in `lab/proxmox/rounds/<name>-<time>/`: `readme.txt`, `report.txt`, `round.json`.
+   overlay tools below) and runs `Forensics-Report.ps1` and the deep audit `Full-Audit.ps1` (below). Output in `lab/proxmox/rounds/<name>-<time>/`: `readme.txt`,
+   `report.txt`, `audit.txt`, `audit-check.json`, `round.json`.
 2. **Write the config** from `readme.txt` and `report.txt` only (plus the toolkit's own read-only audit output; section
    6). Follow `windows/CONFIG-FROM-README.md` in the toolkit repo (Linux: `docs/config-from-readme-linux.md`).
 3. `Invoke-PveRun <name> <config.psd1>`: runs `CP-Run.ps1 -ForensicsDone` as `student` (a one-shot scheduled task,
@@ -212,6 +213,20 @@ Per practice VM. A Server round is about 10 to 15 minutes to final score; allow 
    for 2 minutes over at least two passes (`-SettleMinutes` for longer; 30 minutes at most). Then it ends the round and
    records the final score before it opens the debug view, as on Windows (an image built before the review page keeps
    its round open, and has no key to save). `Complete-PveLinuxRun <name>` recollects.
+
+**The deep audit is part of every round and replay**, on both sides: `Full-Audit.ps1` (`audit.txt`), `recon.sh --deep` or, on FreeBSD,
+`full-audit.sh` (`recon.txt`). When it ends the host checks that it really finished: every section the guest's own copy of the script
+names, the findings list, and the completion line if the script prints one. If something is missing it runs once more, when at least
+45 minutes plus the time of the first try are left. Then the round goes on either way. The screen says `deep audit: complete, 17/17
+sections, ...` or `DEEP AUDIT INCOMPLETE, not a normal round`, and names sections that reported a failure. The row records it
+(section 5), and `misses.py` leaves such a round out of its numbers.
+
+**A lost scoring program makes the round void.** Before paste 2, after it, while the score settles and when the round is ended, the
+host notices when the engine stops reporting. A single failed read is an agent blip. After three failed reads in a row, each with the guest
+itself saying that the engine's service is down or its file is gone, `Invoke-PveRun` / `Complete-PveRun` (and the Linux ones) stop within
+about 3 minutes with `VOID round, not a score`. They write a row with `void: true` and no score, and set the VM's phase to
+`VOID round, no score: ...`. On Windows the row says whether Defender logged a detection on the engine's path. A void round is no first
+pass: revert and play it again; if the engine is lost again, rebuild the image. Do not add a Defender exclusion to a practice image.
 
 **After each round** the host reads the `MISSES:` list (diagnosis only, from the coach view) and for each miss decides:
 toolkit bug (fix the toolkit, commit locally), scenario/engine bug (report to the coordinator, do not edit the scenario
@@ -244,6 +259,9 @@ merges them by hand). Fields:
 | `overlay`, `overlayFiles` | true when a toolkit file was changed or added between the download and paste 2 (`tools/overlay.ps1`, a hand edit), and which files. null = unknown |
 | `roundKind`, `firstPass`, `replay`, `heldOut` | `first`, `replay` or `held-out`, set by the pipeline: any earlier scored round of the same scenario makes a round a replay, and so does "replay" in `note`. `heldOut` stays true on a held-out scenario's replays |
 | `checkTypes`, `missCount` | per check type: checks, missed, points lost and possible, penalties, group parts. No ids or titles. `tools/misses.py` reads it |
+| `auditComplete`, `audit` | did the deep audit run to the end (null = not known), and the check itself: `run`/`expected` sections, `missing`, `failed` and `skipped` sections, `empty` ones, `sec`, findings as `p1`/`p2`/`p3`, `attempts`, and `why` when it is not complete |
+| `auditCoverage` | per category, for `missed` and `fixed` checks apart: how many the audit `flagged` (a finding names the check's target), `shown` (in the text, no finding), `notShown`, or `unsure`; `flaggedP`: the flagged ones by priority; `elsewhere`: not in the deep audit but in another report of paste 1. Not for held-out rounds |
+| `void`, `voidReason`, `voidAt`, `engine`, `defender` | only on a round whose scoring program was lost: `score`, `points`, `max` and `pct` are null, so nothing counts it. `voidAt` is the step, `engine` the service state and whether its file was there, `defender` (Windows) whether it logged a detection on it (null = could not tell) |
 | `note` | free text; put `blind-1 first pass` or `replay after <fix>` here |
 | `dir` | the round folder (README, report, config, run log, debug view) |
 
@@ -270,7 +288,50 @@ It names the biggest weakness, then lists per category (forensics, accounts, ser
 software, updates, firewall + kernel, app settings) the checks missed, the points lost and the share of all lost points, for each
 platform and over time. It prints no check ids, titles or answers. Held-out rounds appear as totals at the end. The categories come from
 `docs/CHECKS.md` and from the engine the rounds are built with (`~/bf-round/dist/linux/bluefire types --markdown`, or `--types FILE`).
-The round logic behind these fields is tested by `pwsh -File lab/proxmox/tests/round-records.ps1` (a fake guest; safe anywhere on Linux).
+
+### What the deep audit missed
+
+`misses.py` ends with a table per platform and time of how many scored checks the audit flagged, showed without a finding, or did not
+show, and the categories it is blind to. A round whose audit did not finish is named and not counted (`--include-incomplete` counts it).
+
+```bash
+python3 lab/proxmox/tools/audit.py show <round folder>                          # every check with its answer: only after scoring, it names the plants
+python3 lab/proxmox/tools/audit.py settle <round folder> <check id> not-shown   # or flagged P1, shown, not-applicable: for one it was unsure about
+python3 lab/proxmox/tools/audit.py verify --script Full-Audit.ps1 --audit audit.txt      # did this audit finish? one JSON line
+```
+
+The match is made by a program from what `bluefire plan` says was planted (or, when the scenario is gone, from the check's title and
+fix text) and only counts whole names: a path, account, service, registry value, package or setting. What it cannot decide it calls
+`unsure`; settle those by reading the audit, and the counts follow. The per-check file `audit-coverage.json` holds answers and stays in
+the round folder. A README task ("create a group") is left out, because an audit cannot show what does not exist yet.
+
+Rounds from before these fields get them in a separate file, which `misses.py` finds by itself; `results.ndjson` is only read:
+
+```bash
+python3 lab/proxmox/tools/audit.py backfill lab/proxmox/results.ndjson --out lab/proxmox/audit-backfill.ndjson \
+  --scenarios ~/bf-round/scenarios --bluefire ~/bf-round/dist/linux/bluefire --toolkit ~/cp-linux-hardening --since 2026-12-23
+```
+
+The round logic behind these fields is tested by `pwsh -File lab/proxmox/tests/round-records.ps1` (a fake guest; safe anywhere on Linux) and
+`python3 lab/proxmox/tests/audit-tool.py`; `bash tests/run-tests.sh` runs these with every other test of the repository.
+
+### Backups
+
+`lab/proxmox/tools/backup/` keeps hourly copies of what only exists on the pipeline hosts: `results.ndjson`, the round log and task
+files, the round folders, the blind scenarios, and the unpushed git work of every checkout (as bundles, plus uncommitted changes). It runs on a
+Windows machine that has an SSH key for the hosts; nothing is installed on them. Credentials are not copied.
+
+```powershell
+copy backup.example.json backup.json     # the hosts and the folder; git-ignored
+.\backup.ps1                             # one backup now, every copy checked
+.\backup.ps1 -Install                    # every hour, as a scheduled task of the current user: no password stored, no window
+.\backup.ps1 -Status                     # exit 1 when the last good backup is too old
+.\backup.ps1 -Restore D:\empty-folder    # newest version, checked file by file, repositories cloned from the bundles; -Version, -HostName
+```
+
+Versions are kept hourly for 2 days and daily for 30. After a failure the folder holds `BACKUP-IS-FAILING.txt` and Windows shows a
+notification; `LAST-SUCCESS.txt` has the time of the last good one, and so does `~/.bf-backup-last-success` on each host. (The task's own
+"last result" is always 0, because the program that hides its window does not pass the exit code on.) A backup holds answers: keep it private.
 - Results lines hold no secrets, but `dir` points at answers: do not publish the folders.
 - A summary for the handoff doc is a table of scenario, seed, first-pass score, replay score, and what the toolkit fix was.
 
@@ -369,6 +430,10 @@ probes in a row. If a round still ends without `report.txt`/`round.json`, run `S
 or `Complete-PveRun` if only the collection failed. A reverted guest that hangs on first boot (0% CPU, memory full,
 agent silent) is reverted and booted once more automatically. A report job can take up to 40 minutes on a busy node.
 
+**The scoring program is gone.** Symptom: `VOID round, not a score`, and `/api/report` refuses connections. Cause seen: Defender
+quarantined `bluefire-engine.exe` on an older Windows image (a false alarm). Section 4 says what the pipeline records. Replay it, or
+rebuild the image with the current engine.
+
 **Domain controller promotion.** A DC build promotes, reboots, and `bf-launch` still holds the local `student`
 credential (gone on a DC; events 4625 / `0xC0000064`). The host re-registers the task as `<NETBIOS>\student` through
 the agent, once per VM, passing the password through a temporary file the guest deletes (never a command line or a
@@ -456,6 +521,11 @@ Mint, Debian `noexec` `/run`, FreeBSD agent `PATH`), and how it exports patches.
 | `Invoke-PveRun` / `Invoke-PveLinuxRun` | play the config, settle, score, log |
 | `Complete-PveRun` / `Complete-PveLinuxRun` | recollect a finished run |
 | `Remove-PveVm <name>` | delete one practice VM you built |
+| `Set-PveHeldOut <scenario>` | before its first round: record totals only |
+| `python3 lab/proxmox/tools/misses.py` | where points are lost, and what the deep audit is blind to |
+| `python3 lab/proxmox/tools/audit.py show / settle / verify / backfill` | the deep audit against the scored checks |
+| `lab/proxmox/tools/backup/backup.ps1` | hourly backups of the hosts' results and unpushed work; `-Status`, `-Restore` |
+| `bash tests/run-tests.sh` | every test of this repository with one table; no GitHub Actions |
 | `bluefire validate / plan / key / readme` | scenario work on the host (the key is coach-only; blind players never run it) |
 
 Related: [AGENTS.md](../../AGENTS.md) · [CHANGELOG.md](../../CHANGELOG.md) ·
