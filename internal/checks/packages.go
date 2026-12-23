@@ -109,7 +109,7 @@ func (m *pkgCheck) Revert(c *Ctx) error {
 // plantFile writes a new file, remembering which parent directories it had to create.
 func plantFile(c *Ctx, tag, path string, data []byte, mode uint32, owner string) error {
 	h := c.Host
-	if host.Exists(h, path) {
+	if host.Exists(h, path) && !emptyMailbox(h, path) {
 		return ev2("%s already exists; refusing to overwrite it", path)
 	}
 	sep := sepOf(h)
@@ -139,6 +139,16 @@ func plantFile(c *Ctx, tag, path string, data []byte, mode uint32, owner string)
 		}
 	}
 	return nil
+}
+
+// emptyMailbox reports whether path is an empty mailbox in /var/mail. FreeBSD's `pw useradd -m` creates one with every
+// new account, so a scenario that plants that account's mail finds the file already there.
+func emptyMailbox(h host.Host, path string) bool {
+	if !strings.HasPrefix(path, "/var/mail/") {
+		return false
+	}
+	fi, err := h.Stat(path)
+	return err == nil && !fi.IsDir && fi.Size == 0
 }
 
 // unplantFile removes a planted file and any directories created for it that are now empty.
