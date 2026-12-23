@@ -63,8 +63,8 @@ p_go_test() { need go || return; local o rc=0
   grep -vE '^\s*(=== |--- PASS|PASS$)' "$T/out"
   count "$(grep -cE '^\s*--- PASS' "$T/out") ok, $(grep -cE '^\s*--- FAIL' "$T/out") failed, $(grep -cE '^\s*--- SKIP' "$T/out") skipped"
   awk '/^[ \t]*[A-Za-z_]+_test\.go:[0-9]+: /{why=$0; sub(/^[^:]*:[0-9]+: /,"",why)} /^[ \t]*--- SKIP/{print $3 ": " why}' "$T/out" | cut -c1-240 >"$T/inner"; return $rc; }
-p_generated_files() { need go || return
-  go run ./cmd/bluefire schema >"$T/schema" && go run ./cmd/bluefire types --markdown >"$T/checks" || return 1
+p_generated_files() { need go || return; local -; set -o pipefail   # line endings aside: a Windows checkout has other ones
+  go run ./cmd/bluefire schema | tr -d '\r' >"$T/schema" && go run ./cmd/bluefire types --markdown | tr -d '\r' >"$T/checks" || return 1
   diff <(tr -d '\r' <schema/scenario.schema.json) "$T/schema" | head -n 20; diff <(tr -d '\r' <docs/CHECKS.md) "$T/checks" | head -n 20
   cmp -s <(tr -d '\r' <schema/scenario.schema.json) "$T/schema" && cmp -s <(tr -d '\r' <docs/CHECKS.md) "$T/checks" || { echo "run: make docs"; return 1; }; }
 p_fuzz() { need go || return; go test ./internal/scenario -run '^$' -fuzz FuzzLoad -fuzztime 30s; }

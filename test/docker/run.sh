@@ -19,9 +19,11 @@ NAME=bf-$(echo "$BASE" | tr -c 'a-zA-Z0-9\n' '-')-$$
 BIN=${BIN:-$ROOT/bin}
 
 $DOCKER build -q --build-arg BASE="$BASE" -t "$TAG" "$ROOT/test/docker" >/dev/null
-$DOCKER run -d --name "$NAME" --cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
+PODMAN=; case $DOCKER in *podman*) PODMAN=--systemd=always ;; esac   # podman prepares a container for systemd only when it knows the command
+$DOCKER run -d --name "$NAME" $PODMAN --cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
   --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt apparmor=unconfined "$TAG" >/dev/null
 trap '$DOCKER rm -f "$NAME" >/dev/null 2>&1' EXIT
+trap 'exit 143' HUP INT TERM   # a shell killed by a signal skips the EXIT trap otherwise
 X="$DOCKER exec $NAME"
 i=0; until $X systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do
   i=$((i+1)); [ $i -gt 60 ] && { echo "systemd did not come up in $BASE"; exit 1; }; sleep 1

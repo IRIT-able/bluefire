@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Shared helpers for the reference fix scripts. Sourced, not executed.
 #
 # These scripts delete accounts and files. They refuse to run anywhere except
