@@ -69,7 +69,7 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
     if ($Url -match '/api/round') { return @{ ready = $true; gated = $true; started = $Eng.started } | ConvertTo-Json -Compress }
     @{ points = $Eng.points; penalties = 0; max = $Eng.max; found = $Eng.found; scored = $Eng.scored; elapsed = 60; time_limit = 150; time_up = $Eng.ended; ended = $Eng.ended } | ConvertTo-Json -Compress
   }
-  $script:Html = '<table>' + (('one|forensics.question|Made up A|fail|0|10', 'two|user.unauthorized|Made up B|pass|20|20', 'three|win.secpol|Made up C|fail (locked)|0|10',
+  $script:Html = '<table>' + (('one|forensics.question|Made up A|fail|0|10', 'two|user.unauthorized|Made up B|pass|20|20', 'three|win.smartscreen|Made up C|fail (locked)|0|10',
     'p1|win.registry|Part 1|pass|0|0', 'p2|win.uac|Part 2|fail|0|0', 'reg|win.registry|Made up E (MadeUpValue)|fail|0|0', 'svc|service.prohibited|Made up F `madeup-svc`|fail|0|0', 'group:g|group|Group g|fail|10|20', 'keep|service.required|Penalty|fail|-5|-5', 'ok|service.prohibited|Made up D|pass|40|40' |
     ForEach-Object { $x = $_ -split '\|'; "<tr><td>$($x[0])<br><small>$($x[1])</small><br>$($x[2])</td><td class=`"x`">$($x[3])</td><td>$($x[4])</td><td>$($x[5])</td><td>e</td><td>f</td></tr>" }) -join '') + '</table>'
   Set-Content "$sb/bin/sudo" "#!/bin/bash`necho `"`$PATH`" >'$sb/sudo-path'`n[ `"`$1`" = -A ] && shift`nexec `"`$@`""
