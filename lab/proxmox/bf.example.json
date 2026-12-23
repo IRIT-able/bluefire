@@ -1,0 +1,15 @@
+{
+  "side": null,
+  "remotes": {},
+  "remoteBf": "~/.local/bin/bf",
+  "checkout": "~/bluefire",
+  "blind": "~/bf-round",
+  "toolkit": "~/cp-linux-hardening",
+  "toolkitBranch": null,
+  "watchdog": "~/bf-watchdog",
+  "roundLog": "~/bluefire-round-log.md",
+  "crew": "~/.local/bin/crew",
+  "state": "~/.local/state/bf",
+  "backup": null,
+  "blindNames": []
+}
