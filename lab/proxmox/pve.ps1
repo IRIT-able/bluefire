@@ -871,6 +871,19 @@ function Assert-PveOpenRound($V, [switch]$Again) {
   if (Get-PveResultRows | Where-Object { $_.dir -and (Split-Path $_.dir -Leaf) -eq (Split-Path $dir -Leaf) }) { throw "$n : the round $(Split-Path $dir -Leaf) has its results row already; start a new round to play again" }
 }
 
+function ConvertFrom-PveScoreReport([string]$Html) {   # the totals in the engine's ScoreReport.html; $null when they are not all there
+  $n = { param($rx) if ($Html -match "(?s)$rx") { $Matches[1..9] } }
+  $p = & $n '<b>\s*(-?\d+)\s*</b>\s*<small>\s*points out of (\d+)'; $f = & $n '<b>\s*(\d+) out of (\d+)\s*</b>\s*<small>\s*scored vulnerabilities'; $x = & $n '<b>\s*(\d+)\s*</b>\s*<small>\s*penalty points'
+  if (-not $p -or -not $f -or -not $x) { return }
+  [ordered]@{ score = [int]$p[0]; max = [int]$p[1]; found = [int]$f[0]; scored = [int]$f[1]; penalties = [int]$x[0] }
+}
+function Get-PveLastReport([int]$Id) {
+  # The score report the engine last wrote stays on the disk when the engine itself is removed (the competitor's page, not the answer key).
+  $r = Invoke-PveGuest $Id '$f = Get-Item -LiteralPath C:\Bluefire\ScoreReport.html; @{ at = $f.LastWriteTimeUtc.ToString("o"); html = [IO.File]::ReadAllText($f.FullName) } | ConvertTo-Json -Compress' 60 | ConvertFrom-Json
+  $t = ConvertFrom-PveScoreReport $r.html; if (-not $t) { return }
+  $t.at = $r.at; @{ totals = $t; html = $r.html }
+}
+
 function Stop-PveVoidRound($V, [string]$When, [int]$RunSec, [string]$Note, $State, [scriptblock]$Defender) {
   # Writes one void row (no score, no max: nothing counts it), sets the phase, and throws.
   $n = $V.name; $dir = $V.round
@@ -885,6 +898,11 @@ function Stop-PveVoidRound($V, [string]$When, [int]$RunSec, [string]$Note, $Stat
       engine = [ordered]@{ service = $State.service; file = [bool]$State.file }; note = $Note; dir = $dir
     }
     if ($Defender) { $row.defender = $d }
+    # What the engine showed last, for diagnosis only: not a score, because later work may have moved it. Held-out: the totals only.
+    if ($Defender -and ($l = try { Get-PveLastReport $V.vmid } catch { $null })) {
+      $row.lastSeen = $l.totals
+      if (-not (Test-PveHeldOut $V.scenario)) { $l.html | Set-Content "$dir/last-report.html" }
+    }
     $row | ConvertTo-Json -Compress -Depth 4 | Add-Content $Results
   }
   # 'played' lets Start-PveRound revert and play it again. The watchers read steps from words in the phase ('engine', 'settling', 'paste 2'): use none of them.

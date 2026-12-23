@@ -105,6 +105,7 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   function Invoke-PveGuest([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
     Test-FakeCall $Script
     if ($Script -match 'Get-Service BluefireEngine|Get-WinEvent') { return (& ([scriptblock]::Create($Script.Replace('C:\Bluefire\', "$sb/opt/bluefire/"))) | Out-String).Trim() }   # the real probes
+    if ($Script -match 'ScoreReport\.html') { if (-not $script:LastReport) { throw 'no such file' }; return @{ at = '2001-02-03T04:05:06.0000000Z'; html = $script:LastReport } | ConvertTo-Json -Compress }   # what the engine left on the disk
     if ($Script -match '/api/round') { return Get-FakeJson '/api/round' }
     if ($Script -match '8640/start') { $Eng.started = $true; return '' }
     if ($Script -match '8640/score') { return Get-FakeJson '/api/report' }
@@ -194,6 +195,7 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   $t = Get-Thrown { Invoke-PveRun bf-v1 "$sb/cfg" }
   Test-Void 'win: quarantined before paste 2' bf-v1 $t 'before paste 2|Stopped|False|True'
   Check 'win: paste 2 was not run; the threat is named' "[$($script:Jobs.Trim())] $((Last).defender.threat) $((Last).defender.action)" '[] Made:Up/Threat Quarantine'
+  Check 'win: no report left on the disk: the void row just has no lastSeen' "[$((Last).lastSeen)]" '[]'
   $n0 = @(Get-Content $Results).Count; $script:Slept = 0; $t = Get-Thrown { Complete-PveRun bf-v1 }
   Check 'win: collecting a lost round again adds no second row' "$(@(Get-Content $Results).Count - $n0) $([bool]($t -match 'VOID'))" '0 True'
   New-FakeVm bf-v1 madeup-v1 win11; $null = Start-PveRound bf-v1 3>&1; $null = Invoke-PveRun bf-v1 "$sb/cfg" -SettleMinutes 0 3>&1
@@ -221,8 +223,15 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   $Eng.atScore = { $Eng.down = $true; Set-FakeService Stopped $false }
   Test-Void 'win: lost while settling, Defender hit another file' bf-v2 (Get-Thrown { Invoke-PveRun bf-v2 "$sb/cfg" }) 'while the score settled|Stopped|False|False'
   New-FakeVm bf-v3 madeup-v3 win11; $null = Start-PveRound bf-v3 3>&1; $script:Slept = 0
+  $script:LastReport = "<div class=`"stats`">`n<div class=`"stat`"><b>41</b><small>points out of 90</small></div>`n<div class=`"stat`"><b>12 out of 20</b><small>scored vulnerabilities found</small></div>`n<div class=`"stat pen`"><b>3</b><small>penalty points</small></div>`n</div>"
   $Eng.atEnd = { $Eng.down = $true; Set-FakeService missing }
   Test-Void 'win: lost when the round was ended' bf-v3 (Get-Thrown { Invoke-PveRun bf-v3 "$sb/cfg" -SettleMinutes 0 }) 'when the round was ended|missing|True|False'
+  $l = (Last).lastSeen
+  Check 'win: a lost round keeps what the engine showed last, apart from the score' "$($l.score)/$($l.max) $($l.found)/$($l.scored) $($l.penalties) $([bool]$l.at) [$((Last).score)] $(Test-Path "$((Last).dir)/last-report.html")" '41/90 12/20 3 True [] True'
+  Set-PveHeldOut madeup-lostheld | Out-Null; New-FakeVm bf-lh madeup-lostheld win11; $null = Start-PveRound bf-lh 3>&1; $script:Slept = 0; $Eng.atEnd = { $Eng.down = $true; Set-FakeService missing }
+  $null = Get-Thrown { Invoke-PveRun bf-lh "$sb/cfg" -SettleMinutes 0 }
+  Check 'win: held-out and lost: totals only, the page is not kept' "$((Last).name) $((Last).lastSeen.score) $(Test-Path "$((Last).dir)/last-report.html")" 'bf-lh 41 False'
+  $script:LastReport = $null
   New-FakeVm bf-v4 madeup-v4 win11; $null = Start-PveRound bf-v4 3>&1; $Eng.atScore = { $Eng.blips = 5 }
   $null = Invoke-PveRun bf-v4 "$sb/cfg" -SettleMinutes 0 3>&1
   Check 'win: five failed reads with the service running are only a blip' "$((Last).name) $((Last).score) [$((Last).void)]" 'bf-v4 70 []'
