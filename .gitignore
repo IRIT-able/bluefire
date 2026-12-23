@@ -30,3 +30,8 @@ results.ndjson
 .tokenwise/
 .serena/
 __pycache__/
+
+# Test runner: which hosts to use here
+/tests/local.conf
+/lab/proxmox/tools/backup/backup.json
+/lab/proxmox/audit-backfill*

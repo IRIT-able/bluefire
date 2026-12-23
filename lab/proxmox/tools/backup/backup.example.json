@@ -1,0 +1,8 @@
+{
+  "hosts": {
+    "windows": "user@windows-controller",
+    "linux": "user@linux-controller"
+  },
+  "hourlyDays": 2,
+  "dailyDays": 30
+}
