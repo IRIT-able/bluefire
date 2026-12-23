@@ -52,13 +52,23 @@ func logf(o *Options, format string, a ...any) {
 	}
 }
 
-// order returns the checks in injection order: forensics questions go last
-// because they describe state planted by the other checks.
+// order returns the checks in injection order. Forensics questions go last
+// because they describe state planted by the other checks. The checks that
+// change APT's sources go right before them: with the security repository off,
+// a package whose libraries are already here in the security version cannot be
+// installed any more.
 func order(cs []scenario.CheckDef) []scenario.CheckDef {
+	rank := func(t string) int {
+		switch {
+		case strings.HasPrefix(t, "forensics."):
+			return 2
+		case t == "apt.security_repo" || t == "apt.rogue_source":
+			return 1
+		}
+		return 0
+	}
 	out := append([]scenario.CheckDef(nil), cs...)
-	sort.SliceStable(out, func(i, j int) bool {
-		return !strings.HasPrefix(out[i].Type, "forensics.") && strings.HasPrefix(out[j].Type, "forensics.")
-	})
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i].Type) < rank(out[j].Type) })
 	return out
 }
 
