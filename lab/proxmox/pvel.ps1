@@ -406,13 +406,13 @@ function Complete-PveLinuxPracticeVm([string]$Name, [int]$TimeoutMinutes = 60) {
   if (-not (Test-PveVmOurs $id $Name)) { throw "$Name : VM $id no longer exists" }
   $wantFq = (Get-Content (Get-PveScenarioFile $v.scenario) -Raw) -match 'type:\s*forensics\.'
   while ($true) {
-    if ((Get-Date) -gt $end) { $v.status = 'timeout'; Save-PveVm $v; return "$Name : no finished build after $TimeoutMinutes min (Watch-PveLinuxVm $Name)" }
+    if ((Get-Date) -gt $end) { $v.status = 'timeout'; Save-PveVm $v; return "$Name : no finished build after $TimeoutMinutes min (Watch-PveLinuxVm $Name)$(Save-PveBuildLog $v)" }
     $p = try { Invoke-PveGuestSh $id $(if ($v.bsd) { $BuildProbeB } else { $BuildProbeL }) 60 | ConvertFrom-Json } catch { $null }   # null: booting
-    if ($p.failed) { $v.status = 'failed'; $v.error = $p.failed; Save-PveVm $v; return "$Name FAILED: $($p.failed)  (VM left running; Watch-PveLinuxVm $Name)" }
+    if ($p.failed) { $v.status = 'failed'; $v.error = $p.failed; Save-PveVm $v; return "$Name FAILED: $($p.failed)  (VM left running; Watch-PveLinuxVm $Name)$(Save-PveBuildLog $v)" }
     if ($p -and -not $p.launch) {
       if ($p.bluefire -and $p.readme -and (-not $wantFq -or $p.fq)) { break }
       $v.status = 'failed'; $v.error = "bf-launch is gone but the build is incomplete: $($p | ConvertTo-Json -Compress)"; Save-PveVm $v
-      return "$Name FAILED: $($v.error)"
+      return "$Name FAILED: $($v.error)$(Save-PveBuildLog $v)"
     }
     # bf-launch.service normally starts at boot; start it again when nothing runs (as the Windows side nudges bf-launch).
     if ($p -and -not $p.running -and ((Get-Date) - $kick).TotalMinutes -gt 4 -and ((Get-Date) - $t0).TotalMinutes -gt 3) {

@@ -85,6 +85,7 @@ p_pipeline_bf() { need python3 git bash || return; python3 -W ignore lab/proxmox
 p_pipeline_backup() { need git || return; bash lab/proxmox/tests/backup-collect.sh >"$T/out" 2>&1; local rc=$?; cat "$T/out"; count "$(tail -n 1 "$T/out")"; return $rc; }
 target() { engine || return; need go || return   # base scenario critical-service
   [[ -x $T/bin/bluefire ]] || GOOS=linux GOARCH=amd64 go build -trimpath -o "$T/bin/" ./cmd/bluefire ./cmd/bluefire-engine || return 1
+  [[ -x $T/bin/host.test ]] || GOOS=linux GOARCH=amd64 go test -c -o "$T/bin/host.test" ./internal/host || return 1
   BIN=$T/bin DOCKER=$C CRIT=$3 timeout 2400 sh test/docker/run.sh "docker.io/$1" "scenarios/$2.yaml" "test/fix/$2.sh" >"$T/out" 2>&1; local rc=$?; cat "$T/out"
   count "$(grep -oE '[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$T/out" | tail -n 1)"; sed -nE 's/^ *(skip|SKIP):? +(.*)$/\2/p' "$T/out" | cut -c1-200 >"$T/inner"; return $rc; }
 p_target_ubuntu2204() { target library/ubuntu:22.04 ubuntu2204-easy ssh; }

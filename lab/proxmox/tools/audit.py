@@ -165,8 +165,14 @@ def verify(script, audit, outtext=None, sec=None):
         r[f"p{p}"] = int(told.get(str(p), sum(v == p for v in f.values())))
     if win and ended:   # every finding of the text above is in the list at the end (repeats once): otherwise the file was cut off
         above, _, below = audit.rpartition("\nFLAGS (")
-        listed = {x.strip().casefold() for x in re.findall(r"(?m)^!! (?:P\d )?(.*)$", below)}
-        if any(x.strip().casefold() not in listed for x in re.findall(r"(?m)^  !! (?:P\d )?(.*)$", above)):
+        total = re.search(r"(?m)^\s*\((\d+) findings in \d+ groups;", below)
+        if total or "findings in $(" in (script or ""):   # newer audits: repeats are one line with a count, "(12x)", and the last line is the total
+            n = sum(int(x or 1) for x in re.findall(r"(?m)^!! P\d (?:\((\d+)x\) )?", below))
+            cut = not total or n != int(total.group(1))
+        else:
+            listed = {x.strip().casefold() for x in re.findall(r"(?m)^!! (?:P\d )?(.*)$", below)}
+            cut = any(x.strip().casefold() not in listed for x in re.findall(r"(?m)^  !! (?:P\d )?(.*)$", above))
+        if cut:
             r["missing"].append("part of the findings list")
     if not win and re.search(r"COMPLETE: all sections ran", script or "") and "COMPLETE: all sections ran" not in audit:
         r["missing"].append("the completion line")

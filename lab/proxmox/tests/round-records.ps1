@@ -69,7 +69,7 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
     if ($Url -match '/api/round') { return @{ ready = $true; gated = $true; started = $Eng.started } | ConvertTo-Json -Compress }
     @{ points = $Eng.points; penalties = 0; max = $Eng.max; found = $Eng.found; scored = $Eng.scored; elapsed = 60; time_limit = 150; time_up = $Eng.ended; ended = $Eng.ended } | ConvertTo-Json -Compress
   }
-  $script:Html = '<table>' + (('one|forensics.question|Made up A|fail|0|10', 'two|user.unauthorized|Made up B|pass|20|20', 'three|win.secpol|Made up C|fail (locked)|0|10',
+  $script:Html = '<table>' + (('one|forensics.question|Made up A|fail|0|10', 'two|user.unauthorized|Made up B|pass|20|20', 'three|win.smartscreen|Made up C|fail (locked)|0|10',
     'p1|win.registry|Part 1|pass|0|0', 'p2|win.uac|Part 2|fail|0|0', 'reg|win.registry|Made up E (MadeUpValue)|fail|0|0', 'svc|service.prohibited|Made up F `madeup-svc`|fail|0|0', 'group:g|group|Group g|fail|10|20', 'keep|service.required|Penalty|fail|-5|-5', 'ok|service.prohibited|Made up D|pass|40|40' |
     ForEach-Object { $x = $_ -split '\|'; "<tr><td>$($x[0])<br><small>$($x[1])</small><br>$($x[2])</td><td class=`"x`">$($x[3])</td><td>$($x[4])</td><td>$($x[5])</td><td>e</td><td>f</td></tr>" }) -join '') + '</table>'
   Set-Content "$sb/bin/sudo" "#!/bin/bash`necho `"`$PATH`" >'$sb/sudo-path'`n[ `"`$1`" = -A ] && shift`nexec `"`$@`""
@@ -84,7 +84,7 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   function Start-Sleep([double]$Seconds, [int]$Milliseconds) { $script:Slept += $Seconds }
   function Invoke-Pve([string]$Method, [string]$Path, [hashtable]$Body) { if ($Path -match '/content') { return @() }; if ($Path -match '/config$' -and $Method -eq 'GET') { return [pscustomobject]@{ ostype = $script:OsType } }; $null }
   function Wait-PveTask { }; function Stop-PveVm { }; function Wait-PveAgent { $true }; function Test-PveVmOurs { $true }
-  function Convert-FakePath([string]$S) { $S.Replace('/home/student', "$sb/home/student").Replace('/var/run/bf-loop', "$sb/run").Replace('/run/bf-loop', "$sb/run").Replace('/root/', "$sb/root/").Replace('/opt/bluefire/', "$sb/opt/bluefire/").Replace('/usr/local/bin/bash', '/bin/bash').Replace('/usr/local/bin/python3', 'python3') }
+  function Convert-FakePath([string]$S) { $S.Replace('/home/student', "$sb/home/student").Replace('/var/run/bf-loop', "$sb/run").Replace('/run/bf-loop', "$sb/run").Replace('/var/log/', "$sb/varlog/").Replace('/root/', "$sb/root/").Replace('/opt/bluefire/', "$sb/opt/bluefire/").Replace('/usr/local/bin/bash', '/bin/bash').Replace('/usr/local/bin/python3', 'python3') }
   function Write-PveGuestFile([int]$Id, [string]$Path, [string]$Text) { [IO.File]::WriteAllText((Convert-FakePath $Path), (Convert-FakePath $Text)) }
   function Invoke-PveGuestSh([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
     Test-FakeCall $Script
@@ -271,6 +271,15 @@ line "RECON COMPLETE: all sections ran, 0 min (3 s)"
   Reset-LinuxGuest; New-FakeVm bfl-v4 madeup-lv4 debian12; $null = Start-PveLinuxRound bfl-v4 3>&1; $Eng.atScore = { $Eng.blips = 9 }
   $null = Invoke-PveLinuxRun bfl-v4 "$sb/cfg" -SettleMinutes 0 3>&1
   Check 'linux: failed reads with the service running are only a blip' "$((Last).name) $((Last).score) [$((Last).void)]" 'bfl-v4 70 []'
+
+  # A failed build keeps its whole log, in a file, and shows none of its lines
+  '{ "name": "bfl-b", "vmid": 9, "linux": true, "scenario": "madeup-b", "status": "building", "created": "2026-01-01T00:00:00Z" }' | Set-Content "$sb/repo/lab/proxmox/vms/bfl-b.json"
+  Set-Content "$sb/repo/scenarios/madeup-b.yaml" 'x: 1'; New-Item -ItemType Directory -Force "$sb/varlog" | Out-Null
+  Set-Content "$sb/varlog/bf-build.log" "made-up-check: the real reason`nBF-FAILED: made-up build exited with 1"
+  $o = "$(Complete-PveLinuxPracticeVm bfl-b 1)"; $lf = @(Get-ChildItem "$sb/repo/lab/proxmox/build-failures/bfl-b-*.log" -ErrorAction Ignore)
+  Check 'failed build: the whole log is kept' "$($lf.Count) $([bool]($lf -and (Get-Content $lf[0] -Raw) -match 'the real reason'))" '1 True'
+  Check 'failed build: the message names the file, not the check' "$([bool]($o -match 'build-failures')) $([bool]($o -match 'real reason'))" 'True False'
+  Remove-Item "$sb/varlog/bf-build.log"; '{ "name": "bfl-b", "vmid": 9, "linux": true }' | ConvertFrom-Json | ForEach-Object { Check 'failed build: a log that cannot be read is said' ([bool]((Save-PveBuildLog $_) -match 'could not be saved')) True }
 
   # FreeBSD: other ostype, toolkit from the CD, freebsd/ folder
   $script:OsType = 'other'; $script:PveBsdIds = @{}; $GuestShellL.Clear(); Reset-LinuxGuest; New-FakeVm bfl-f madeup-f freebsd15

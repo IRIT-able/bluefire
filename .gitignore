@@ -7,6 +7,7 @@
 /lab/proxmox/pve.json
 /lab/proxmox/vms/
 /lab/proxmox/rounds/
+/lab/proxmox/build-failures/
 /lab/proxmox/results.ndjson
 /lab/proxmox/held-out.txt
 /lab/proxmox/practice-vms.share.json

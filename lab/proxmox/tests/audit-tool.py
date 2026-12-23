@@ -93,6 +93,16 @@ class Verify(unittest.TestCase):
         self.assertEqual((r["p1"], r["p2"], r["p3"]), (1, 9, 700))
         self.assertEqual(audit.findings(lin(lst=lst), False), {"a b c": 1})
 
+    def test_repeats_folded_into_one_line(self):
+        script = WIN + 'W "  ($(@($flags).Count) findings in $(@($groups).Count) groups; P1 0"\n'
+        above = "".join(f"  !! file {i} is open\n" for i in range(12)) + "  !! b\n"
+        lst = "!! P1 (12x) file 0 is open   ... and 11 more like it (all listed above)\n!! P2 b\n"
+        end = "  (13 findings in 2 groups; P1 1, P2 1, P3 0 groups)\n"
+        text = win(tail=above, said=20) + lst
+        self.assertEqual(self.v(script, text + end)["missing"], [])
+        self.assertIn("part of the findings list", self.v(script, text)["missing"], "cut off before the total")
+        self.assertIn("part of the findings list", self.v(script, text.replace("!! P2 b\n", "") + end)["missing"], "a line is gone")
+
     def test_encodings(self):
         with tempfile.TemporaryDirectory() as d:
             for enc in ("utf-8-sig", "utf-16", "utf-8"):

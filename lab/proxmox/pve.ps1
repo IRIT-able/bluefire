@@ -383,6 +383,19 @@ function New-PvePracticeVm {
   Complete-PvePracticeVm $Name $TimeoutMinutes
 }
 
+function Save-PveBuildLog($V) {
+  # Keep the whole build log of a failed build before anybody deletes the VM: BF-FAILED only says "see above". The log names
+  # the checks, so it goes to a file of its own (git-ignored) and never on the screen. Returns the text to add to the message.
+  $dir = Join-Path $PveDir 'build-failures'; $f = Join-Path $dir ("$($V.name)-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
+  try {
+    $t = if ($V.linux) { Invoke-PveGuestSh $V.vmid 'tail -c 400000 /var/log/bf-build.log' 120 }
+         else { Invoke-PveGuest $V.vmid "Get-Content 'C:\Windows\Temp\bf-build.log' -Tail 4000 | Out-String -Width 400" 120 }
+    if (-not "$t".Trim()) { throw 'the log is empty' }
+    New-Item -ItemType Directory -Force $dir | Out-Null; Set-Content $f $t
+    "`n  Full build log (names the checks: for a scenario writer or a subagent, not for the player): $f"
+  } catch { "`n  The build log could not be saved: $($_.Exception.Message)" }
+}
+
 function Complete-PvePracticeVm([string]$Name, [int]$TimeoutMinutes = 90) {
   # Drive the build (bf-launch: run 1 renames + reboots, run 2 builds) and accept it only when the guest shows a real
   # build: bf-launch gone (run.ps1 deletes it on success), C:\Bluefire, README.html and the Forensics Question files.
@@ -391,15 +404,15 @@ function Complete-PvePracticeVm([string]$Name, [int]$TimeoutMinutes = 90) {
   if (-not (Test-PveVmOurs $id $Name)) { throw "$Name : VM $id no longer exists" }
   $wantFq = $v.scenario -and ((Get-Content "$RepoDir\scenarios\$($v.scenario).yaml" -Raw) -match 'type:\s*forensics\.')
   while ($true) {
-    if ((Get-Date) -gt $end) { $v.status = 'timeout'; Save-PveVm $v; return "$Name : no finished build after $TimeoutMinutes min (Watch-PveVm $Name)" }
+    if ((Get-Date) -gt $end) { $v.status = 'timeout'; Save-PveVm $v; return "$Name : no finished build after $TimeoutMinutes min (Watch-PveVm $Name)$(Save-PveBuildLog $v)" }
     $p = try { Invoke-PveGuest $id $BuildProbe 60 | ConvertFrom-Json } catch { $null }   # null: booting / rebooting
-    if ($p.failed) { $v.status = 'failed'; $v.error = $p.failed; Save-PveVm $v; return "$Name FAILED: $($p.failed)  (VM left running; Watch-PveVm $Name)" }
+    if ($p.failed) { $v.status = 'failed'; $v.error = $p.failed; Save-PveVm $v; return "$Name FAILED: $($p.failed)  (VM left running; Watch-PveVm $Name)$(Save-PveBuildLog $v)" }
     if ($p -and -not $p.launch) {
       if ($p.bluefire -and $p.readme -and (-not $wantFq -or $p.fq)) { break }
       # A probe during the rename/promotion reboot can miss the task while the Task Scheduler stops: only 3 in a row count.
       if (++$gone -lt 3) { Start-Sleep 20; continue }
       $v.status = 'failed'; $v.error = "bf-launch is gone but the build is incomplete: $($p | ConvertTo-Json -Compress)"; Save-PveVm $v
-      return "$Name FAILED: $($v.error)"
+      return "$Name FAILED: $($v.error)$(Save-PveBuildLog $v)"
     }
     if ($p) { $gone = 0 }
     # domain: scenarios. run.ps1 promoted the server and rebooted; bf-launch still holds the local student's credential,
