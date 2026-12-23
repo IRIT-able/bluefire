@@ -39,6 +39,7 @@ if [ -x "$BIN/host.test" ]; then   # tests/run-tests.sh builds it
   echo "=== $BASE: a service with only an init script"
   $DOCKER cp "$BIN/host.test" "$NAME:/root/build/host.test"
   $X env BLUEFIRE_SYSTEMD_TEST=1 /root/build/host.test -test.run InitScriptService -test.v
+  $X rm -f /root/build/host.test   # the end-to-end part below checks that nothing is left in there
 fi
 
 [ -n "$SCN" ] || exit 0
