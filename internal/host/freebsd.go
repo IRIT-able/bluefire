@@ -416,8 +416,24 @@ func (b *FreeBSD) cacheRepo() (string, error) {
 	return dir, os.WriteFile(filepath.Join(dir, "bluefire-offline.conf"), []byte(conf), 0o644)
 }
 
+// stockRepos is where FreeBSD keeps its own repository configuration; local
+// and added ones live in /usr/local/etc/pkg/repos.
+const stockRepos = "/etc/pkg"
+
+// PkgInstall installs packages. pkg gives up when any enabled repository
+// cannot be reached, so a failed install is tried once more with the system's
+// own repositories only: a scenario may already have added one that does not
+// answer.
 func (b *FreeBSD) PkgInstall(names ...string) error {
-	return b.pkg(append([]string{"install", "-y"}, names...)...)
+	args := append([]string{"install", "-y"}, names...)
+	err := b.pkg(args...)
+	if err == nil || b.PkgCache != "" {
+		return err
+	}
+	if b.must("pkg", append([]string{"-R", stockRepos}, args...)...) == nil {
+		return nil
+	}
+	return err
 }
 
 func (b *FreeBSD) PkgRemove(names ...string) error {
