@@ -109,8 +109,12 @@ func (m *pkgCheck) Revert(c *Ctx) error {
 // plantFile writes a new file, remembering which parent directories it had to create.
 func plantFile(c *Ctx, tag, path string, data []byte, mode uint32, owner string) error {
 	h := c.Host
-	if host.Exists(h, path) && !emptyMailbox(h, path) {
+	stock := stockHomeFile(h, path)
+	if host.Exists(h, path) && !emptyMailbox(h, path) && !stock {
 		return ev2("%s already exists; refusing to overwrite it", path)
+	}
+	if stock { // Revert puts it back
+		saveFile(c, tag+".stock", path)
 	}
 	sep := sepOf(h)
 	var made []string
@@ -151,11 +155,39 @@ func emptyMailbox(h host.Host, path string) bool {
 	return err == nil && !fi.IsDir && fi.Size == 0
 }
 
+// stockHomeFile reports whether path is a start-up file in a home folder that is still exactly the copy every new
+// account gets (FreeBSD: /usr/share/skel/dot.mailrc -> ~/.mailrc; Linux: /etc/skel/.bashrc -> ~/.bashrc). Nobody has
+// written in it, so a scenario may plant its own version. An edited one is left alone.
+func stockHomeFile(h host.Host, path string) bool {
+	i := strings.LastIndex(path, "/")
+	if i <= 0 || !strings.HasPrefix(path[i+1:], ".") {
+		return false
+	}
+	us, _ := h.Users()
+	for _, u := range us {
+		if u.Home == path[:i] {
+			cur, err := h.ReadFile(path)
+			if err != nil {
+				return false
+			}
+			for _, skel := range []string{"/usr/share/skel/dot" + path[i+1:], "/etc/skel/" + path[i+1:]} {
+				if b, err := h.ReadFile(skel); err == nil && string(b) == string(cur) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // unplantFile removes a planted file and any directories created for it that are now empty.
 func unplantFile(c *Ctx, tag string) error {
 	p := c.Stash[tag+".path"]
 	if p == "" {
 		return nil
+	}
+	if _, ok := c.Stash[tag+".stock"]; ok { // it replaced a new account's stock file
+		return restoreFile(c, tag+".stock", p)
 	}
 	if err := c.Host.Remove(p); err != nil {
 		return err
