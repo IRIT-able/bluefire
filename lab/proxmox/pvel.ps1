@@ -673,6 +673,8 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     Start-Sleep 20
   }
   if (-not $rep) { throw "$Name : no score report from the engine while settling; run Complete-PveLinuxRun $Name again" }
+  # time_up read after the end is true for every ended round: take it from the settled report or the deadline itself.
+  $timeUp = [bool]$rep.time_up -or (Test-PveTimeUp $rj.deadline)
   # End the round before anything shows the misses: one last pass, then the score is final, so the row records it and
   # nothing seen below can change it. /debug's pass is frozen after this: it returns at once.
   # An image built before the review page existed answers 404: it keeps the settled report and has no key to save.
@@ -697,7 +699,7 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     score = $rep.points + $rep.penalties; points = $rep.points; penalties = $rep.penalties; max = $rep.max; found = $rep.found; scored = $rep.scored
     pct = if ($rep.max) { [math]::Round(100 * ($rep.points + $rep.penalties) / $rep.max, 1) } else { 0 }
     roundSec = $rep.elapsed; auditSec = $rj.auditSec; runSec = $RunSec; totalSec = [int]((Get-Date) - [datetime]$rj.started).TotalSeconds
-    timeLimit = $rep.time_limit; timeUp = [bool]$rep.time_up
+    timeLimit = $rep.time_limit; timeUp = $timeUp
     timings = $timings; errors = $errors.Count; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
     runExit = $(if (Test-Path "$dir/run.rc") { (Get-Content "$dir/run.rc" -Raw).Trim() } else { $null })
   }
