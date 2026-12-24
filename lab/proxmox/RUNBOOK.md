@@ -226,7 +226,8 @@ host notices when the engine stops reporting. A single failed read is an agent b
 itself saying that the engine's service is down or its file is gone, `Invoke-PveRun` / `Complete-PveRun` (and the Linux ones) stop within
 about 3 minutes with `VOID round, not a score`. They write a row with `void: true` and no score, and set the VM's phase to
 `VOID round, no score: ...`. On Windows the row says whether Defender logged a detection on the engine's path. A void round is no first
-pass: revert and play it again; if the engine is lost again, rebuild the image. Do not add a Defender exclusion to a practice image.
+pass: revert and play it again; if the engine is lost again, rebuild the image. The only Defender
+exclusion a practice image gets is the scoring engine's own file, `C:\Bluefire\bluefire-engine.exe` (`Add-PveEngineExclusion`).
 
 **After each round** the host reads the `MISSES:` list (diagnosis only, from the coach view) and for each miss decides:
 toolkit bug (fix the toolkit, commit locally), scenario/engine bug (report to the coordinator, do not edit the scenario

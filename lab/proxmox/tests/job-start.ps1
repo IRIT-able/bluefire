@@ -40,5 +40,15 @@ Check 'the task runs the file that was written' $script:made.Contains("-File $($
 Start-Case 40; Check 'a slow start is waited for' "$script:began $script:runs" 'True 1'
 Start-Case 10 1; Check 'a start that got lost is asked for once more' "$script:began $script:runs" 'True 2'
 Start-Case 9999; Check 'one that never starts is given up and removed' "$script:began $($script:deletedAt -gt 100 -and $script:deletedAt -lt 240)" 'False True'
+# the scoring engine's Defender exclusion
+$script:asked = 0; $script:replies = @()
+function Invoke-PveGuest([int]$Id, [string]$Script, [int]$TimeoutSec = 300) { $script:sent = $Script; $r = $script:replies[[Math]::Min($script:asked++, $script:replies.Count - 1)]; if ($r -like 'throw*') { throw $r }; $r }
+$script:replies = , "True`r`n"; $script:clock = 0
+Check 'the exclusion is set in one call' "$(Add-PveEngineExclusion 1) $script:asked" 'True 1'
+Check 'it names the engine file and nothing wider' ([regex]::Matches($script:sent, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value }) 'C:\Bluefire\bluefire-engine.exe'
+$script:asked = 0; $script:replies = 'throw 0x800106ba', 'False', 'True'
+Check 'a Defender that is still starting is asked again' "$(Add-PveEngineExclusion 1) $script:asked" 'True 3'
+$script:asked = 0; $script:replies = , 'throw 0x800106ba'; $script:clock = 0
+Check 'one that never answers: a warning, and the round goes on' "$(Add-PveEngineExclusion 1 3>$null) $script:asked $($script:clock -le 60)" 'False 6 True'
 "$($script:n) checks, $($script:fail) failed"
 exit [int]($script:fail -gt 0)

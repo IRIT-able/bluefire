@@ -4,6 +4,7 @@ This file logs what changed in bluefire: the scoring engine, the check kinds, th
 
 ## Pending (not on main yet)
 
+- (pending) Pipeline: Windows practice VMs exclude the scoring engine's own file from Defender, at the end of a build and right after a round's revert. Defender took it for malware in about one round in ten, and those rounds had no score.
 - (pending) Pipeline: a job script that the Windows guest agent still holds open no longer blocks the next try. Every write gets a new file name, and the cleanup before a job stops only when the last job's output is in use. A round lost its fixes step to "being used by another process".
 - (pending) Pipeline: a round whose start step was cut off can no longer be scored by mistake. The VM record still named the round before it, whose time was long over, so the next step wrote a false score without running the scripts. `Invoke-PveRun`, `Complete-PveRun` and the Linux ones now refuse when a newer round folder exists, when the round has its row, or when the last start did not finish.
 - (pending) Engine: on FreeBSD the engine can change files that ship with the `schg` flag (`login`, `su`, `passwd` and a few more). It clears the flag, makes the change and sets the flag again. Such a build stopped with "operation not permitted".

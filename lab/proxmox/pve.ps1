@@ -467,6 +467,7 @@ try {
   }
   # tpl2-win11 may carry a one-shot helper task from making the template (it opened Defender settings): not part of the image.
   try { Invoke-PveGuest $id 'schtasks.exe /delete /tn bf-open-tp /f 2>$null | Out-Null; $true' 60 | Out-Null } catch { }
+  [void](Add-PveEngineExclusion $id)   # part of the image, so it holds from the first second of every round
   "$Name built in $([int]((Get-Date) - $t0).TotalMinutes) min ($($p.fq) forensics questions); shutting down..."
   Stop-PveVm $id
   if ((Get-PveStatus $id) -ne 'stopped') { throw "$Name did not shut down" }
@@ -556,6 +557,19 @@ function Remove-PveVm([string]$Name) {
 # ---------- a round ----------
 function Get-PveReport([int]$Id) { Invoke-PveGuest $Id '(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8640/api/report).Content' 60 | ConvertFrom-Json }
 
+function Add-PveEngineExclusion([int]$Id) {
+  # Defender's machine learning takes the unsigned scoring engine for malware now and then (Trojan:Win32/Bearfoos.A!ml), and
+  # the round has no score. Exclude that one file, nothing else: Defender keeps watching the rest of the practice VM. The
+  # toolkit keeps exclusions that name Bluefire. True when it is in place; a Defender that is still starting is asked again.
+  $s = "`$f = 'C:\Bluefire\bluefire-engine.exe'; if (@((Get-MpPreference).ExclusionPath) -notcontains `$f) { Add-MpPreference -ExclusionPath `$f }; @((Get-MpPreference).ExclusionPath) -contains `$f"
+  for ($i = 1; $i -le 6; $i++) {
+    $why = 'not in the list afterwards'
+    try { if ("$(Invoke-PveGuest $Id $s 60)".Trim() -eq 'True') { return $true } } catch { $why = "$_".Trim() }
+    if ($i -lt 6) { Start-Sleep 10 }
+  }
+  Write-Warning "VM $Id : no Defender exclusion for the scoring engine ($why); Defender may remove it"
+  $false
+}
 function Start-PveRound([string]$Name) {
   # Revert to 'practice', boot, press Start round once the engine is ready, read the README and run paste 1 (download the
   # scripts + Forensics-Report) as the student. Leaves readme.txt and report.txt in a new rounds\ folder.
@@ -571,6 +585,7 @@ function Start-PveRound([string]$Name) {
     Wait-PveTask (Invoke-Pve POST "$(Get-PveNodePath)/qemu/$id/status/start")
     $r = $null
     if (Wait-PveAgent $id $(if ($try -gt 1) { 15 } else { 8 })) {   # a healthy revert answers in 1-3 min; a hung first boot never does. The retry gets 15 min (a loaded node).
+      [void](Add-PveEngineExclusion $id)   # at once: Defender has removed an engine 3 min after the boot
       Set-PvePhase $Name 'waiting for the engine''s first scoring pass'
       $end = (Get-Date).AddMinutes(20)
       while ($true) {
