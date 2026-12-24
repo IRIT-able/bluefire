@@ -161,9 +161,11 @@ function Invoke-PveGuest([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
 }
 function Write-PveGuestFile([int]$Id, [string]$Path, [string]$Text) {
   # The Windows 11 agent restarts now and then: writing the same file again is harmless. A write that timed out can still
-  # hold the file ("being used by another process") for a while.
+  # hold the file ("being used by another process") for a while, or until the agent restarts. A '*' in $Path becomes a new
+  # random part on every try, so a held file cannot block the next one; the path that was written is then returned.
   for ($i = 1; ; $i++) {
-    try { Invoke-Pve POST "$(Get-PveNodePath)/qemu/$Id/agent/file-write" @{ file = $Path; content = $Text } | Out-Null; break }   # API limit ~60 KB
+    $file = $Path.Replace('*', [guid]::NewGuid().ToString('n').Substring(0, 6))
+    try { Invoke-Pve POST "$(Get-PveNodePath)/qemu/$Id/agent/file-write" @{ file = $file; content = $Text } | Out-Null; if ($file -ne $Path) { $file }; break }   # API limit ~60 KB
     catch { if ($i -ge 6 -or "$_" -notmatch 'got timeout|guest agent is not running|being used by another process') { throw }; Start-Sleep 20 }
   }
 }
@@ -174,8 +176,8 @@ function Start-PveStudentJob([int]$Id, [string]$Tag, [string]$Script) {
   # Run $Script as the student in an elevated PowerShell, the way the competitor pastes it. A one-shot scheduled task
   # starts it and is deleted at once (a deleted task keeps running), so the hardening run never sees it.
   $d = 'C:\Windows\Temp\bf-loop'
-  Invoke-PveGuest $Id "New-Item -ItemType Directory -Force $d | Out-Null; Remove-Item $d\$Tag.* -Force -ErrorAction SilentlyContinue" | Out-Null
-  Write-PveGuestFile $Id "$d\$Tag.ps1" "Remove-Item -LiteralPath `$PSCommandPath -Force`r`nSet-Content $d\step '$Tag'`r`n& {`r`n$Script`r`n} *>&1 | Out-File -Encoding utf8 $d\$Tag.out`r`nSet-Content $d\$Tag.done 'done'`r`nRemove-Item $d\step -Force`r`n"
+  Invoke-PveGuest $Id "New-Item -ItemType Directory -Force $d | Out-Null; Remove-Item $d\$Tag.* -Force -ErrorAction SilentlyContinue; if (Test-Path $d\$Tag.out, $d\$Tag.done -PathType Leaf | Where-Object { `$_ }) { throw 'the last job''s output is still in use' }; exit 0" | Out-Null
+  $ps = Write-PveGuestFile $Id "$d\$Tag.*.ps1" "Remove-Item -LiteralPath `$PSCommandPath -Force`r`nSet-Content $d\step '$Tag'`r`n& {`r`n$Script`r`n} *>&1 | Out-File -Encoding utf8 $d\$Tag.out`r`nSet-Content $d\$Tag.done 'done'`r`nRemove-Item $d\step -Force`r`n"
   $pw = Get-PveStudentPassword
   Invoke-PveGuest $Id @"
 `$ErrorActionPreference = 'Continue'   # schtasks warns on stderr ("/ST is earlier than current time"); that is not a failure
@@ -183,11 +185,11 @@ function Start-PveStudentJob([int]$Id, [string]$Tag, [string]$Script) {
 # password: a second run on the same VM failed with "cannot find the file". Lower it while the task starts, then restore.
 `$lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; `$ddc = (Get-ItemProperty `$lsa -ErrorAction SilentlyContinue).DisableDomainCreds
 if (`$ddc) { Set-ItemProperty `$lsa DisableDomainCreds 0 }
-schtasks.exe /create /tn bf-loop-$Tag /ru $TplUser /rp '$pw' /rl highest /sc once /st 00:00 /f /tr 'cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File $d\$Tag.ps1 <NUL' 2>&1 | Out-Null
+schtasks.exe /create /tn bf-loop-$Tag /ru $TplUser /rp '$pw' /rl highest /sc once /st 00:00 /f /tr 'cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps <NUL' 2>&1 | Out-Null
 # A deleted task that has not started yet never does, and a slow guest can need a minute: the job's first act is to delete
 # its script, so wait for that (asking for the start once more on the way) before the task goes.
 `$r = schtasks.exe /run /tn bf-loop-$Tag 2>&1; `$failed = `$LASTEXITCODE
-for (`$n = 1; -not `$failed -and `$n -le 180 -and (Test-Path $d\$Tag.ps1); `$n++) {
+for (`$n = 1; -not `$failed -and `$n -le 180 -and (Test-Path $ps); `$n++) {
   Start-Sleep 1
   if (`$n -eq 60) { schtasks.exe /run /tn bf-loop-$Tag 2>&1 | Out-Null }   # ignored while the first one still runs
 }
@@ -202,7 +204,7 @@ function Wait-PveStudentJob([int]$Id, [string]$Tag, [int]$Minutes, [switch]$Soft
   # The agent can stop answering for minutes while CP-Run works the guest hard: that is "not done yet", not a failure.
   # 'gone': no .done and no process runs the job's script (its wrapper was killed): stop waiting once that has held for
   # 45 s over at least two checks (a busy guest can take that long to launch the task's PowerShell).
-  $probe = "if (Test-Path $d\$Tag.done) { 'True' } elseif (-not (Get-CimInstance Win32_Process -Filter `"Name='powershell.exe'`" | Where-Object { `$_.CommandLine -like '*bf-loop\$Tag.ps1*' })) { 'gone' } else { 'False' }"
+  $probe = "if (Test-Path $d\$Tag.done) { 'True' } elseif (-not (Get-CimInstance Win32_Process -Filter `"Name='powershell.exe'`" | Where-Object { `$_.CommandLine -like '*bf-loop\$Tag.*ps1*' })) { 'gone' } else { 'False' }"
   $gone = 0; $goneAt = $null
   while ($true) {
     $s = $(try { Invoke-PveGuest $Id $probe 60 } catch { 'busy' })
@@ -210,9 +212,10 @@ function Wait-PveStudentJob([int]$Id, [string]$Tag, [int]$Minutes, [switch]$Soft
     if ($s -eq 'gone') {
       if (-not $goneAt) { $goneAt = Get-Date }
       if (++$gone -ge 2 -and ((Get-Date) - $goneAt).TotalSeconds -ge 45) {
-        # The wrapper deletes its own .ps1 as its first step: still there = the task never ran it (queued, or refused).
+        # The wrapper deletes its own .ps1 as its first step and then opens .out: a script and no .out = the task never ran
+        # it (queued, or refused). A script beside an .out is one that an earlier try could not write or delete.
         # Delete it in the same call, so a task that starts late cannot run the job unwatched.
-        $waiting = try { Invoke-PveGuest $Id "if (Test-Path $d\$Tag.ps1) { Remove-Item $d\$Tag.ps1 -Force; 'True' } else { 'False' }" 60 } catch { 'busy' }
+        $waiting = try { Invoke-PveGuest $Id "if ((Test-Path $d\$Tag.*ps1) -and -not (Test-Path $d\$Tag.out)) { Remove-Item $d\$Tag.*ps1 -Force -ErrorAction SilentlyContinue; 'True' } else { 'False' }" 60 } catch { 'busy' }
         if ($waiting -eq 'True') { throw "$Tag : the scheduled task never started the job (removed its script from $d)" }
         if ($waiting -eq 'False') { Write-Warning "$Tag : the job's wrapper is gone without finishing; collecting what it left"; break }
       }

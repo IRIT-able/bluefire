@@ -8,17 +8,23 @@ function Start-Sleep([double]$Seconds) { $script:clock += $Seconds }
 
 # a file the agent still holds from a write that timed out
 $script:answers = 'got timeout', 'The process cannot access the file because it is being used by another process.', ''; $script:asked = 0
-function Invoke-Pve([string]$Method, [string]$Path, [hashtable]$Body) { $a = $script:answers[[Math]::Min($script:asked++, $script:answers.Count - 1)]; if ($a) { throw $a } }
+$script:files = @()
+function Invoke-Pve([string]$Method, [string]$Path, [hashtable]$Body) { $script:files += $Body.file; $a = $script:answers[[Math]::Min($script:asked++, $script:answers.Count - 1)]; if ($a) { throw $a } }
 $err = try { Write-PveGuestFile 1 'C:\x' 'text'; '' } catch { "$_" }
 Check 'a file still in use is written again' "$err|$script:asked" '|3'
 $script:answers = , 'Permission check failed'; $script:asked = 0
 $err = try { Write-PveGuestFile 1 'C:\x' 'text'; '' } catch { "$_" }
 Check 'any other error is not retried' "$err|$script:asked" 'Permission check failed|1'
 
+$script:answers = 'got timeout', 'being used by another process', ''; $script:asked = 0; $script:files = @()
+$got = Write-PveGuestFile 1 'C:\d\run.*.ps1' 'text'
+Check 'a name with * is a new file on every try, and the last one is returned' "$(@($script:files | Sort-Object -Unique).Count) $($got -ceq $script:files[-1]) $($got -match '^C:\\d\\run\.[0-9a-f]{6}\.ps1$')" '3 True True'
+
 # a task that starts $delay seconds after it was asked to, and never once it is deleted
 $script:answers = , ''
 function schtasks.exe {
   $global:LASTEXITCODE = 0
+  if ($args -contains '/create') { $script:made = "$args" }
   if ($args -contains '/run') { $script:runs++; if ($script:runs -gt $script:ignored -and $null -eq $script:due) { $script:due = $script:clock + $script:delay } }
   if ($args -contains '/delete') { Test-Path x | Out-Null; $script:deletedAt = $script:clock }
 }
@@ -30,6 +36,7 @@ function Start-Case([double]$Delay, [int]$Ignored = 0) {
   Start-PveStudentJob 1 t 'x' | Out-Null
 }
 Start-Case 1; Check 'a quick start: begun, and the task is gone at once' "$script:began $($script:deletedAt -le 3)" 'True True'
+Check 'the task runs the file that was written' $script:made.Contains("-File $($script:files[-1]) ") 'True'
 Start-Case 40; Check 'a slow start is waited for' "$script:began $script:runs" 'True 1'
 Start-Case 10 1; Check 'a start that got lost is asked for once more' "$script:began $script:runs" 'True 2'
 Start-Case 9999; Check 'one that never starts is given up and removed' "$script:began $($script:deletedAt -gt 100 -and $script:deletedAt -lt 240)" 'False True'
