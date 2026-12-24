@@ -465,6 +465,11 @@ function Remove-PveLinuxVolumes([string[]]$Volumes) {
 }
 
 # ---------- a round (cp-linux-hardening, the way a competitor runs it: as the student, through sudo) ----------
+function Get-PveBsdAliveCmd([string]$PidFile) {
+  # True while the process in a daemon(8) pid file runs. Only what is built into sh: a practice image may have changed the
+  # programs in it, and a wrong 'gone' here ends a job's wait while it still runs.
+  "{ p=; read p <$PidFile; kill -0 `"`$p`"; } 2>/dev/null"
+}
 function Start-PveLinuxStudentJob([int]$Id, [string]$Tag, [string]$Script) {
   # Run $Script as the student in a detached systemd unit (bf-loop-<tag>), with `sudo -A` answered by a one-time askpass
   # helper (the student's own password, as a competitor would type it). Output in /run/bf-loop/<tag>.out, then .done.
@@ -491,7 +496,7 @@ echo done >$d/$Tag.done
 rm -f $d/step
 "@
   if ($bsd) {
-    Invoke-PveGuestSh $Id "pgrep -qF $d/$Tag.pid 2>/dev/null && [ ! -e $d/$Tag.sh ] && exit 0; chown ${TplUser}:${TplUser} $d/$Tag.sh $ask; chmod 0700 $d/$Tag.sh $ask; daemon -f -u $TplUser -p $d/$Tag.pid /usr/local/bin/bash $d/$Tag.sh" 60 | Out-Null
+    Invoke-PveGuestSh $Id "$(Get-PveBsdAliveCmd "$d/$Tag.pid") && [ ! -e $d/$Tag.sh ] && exit 0; chown ${TplUser}:${TplUser} $d/$Tag.sh $ask; chmod 0700 $d/$Tag.sh $ask; daemon -f -u $TplUser -p $d/$Tag.pid /usr/local/bin/bash $d/$Tag.sh" 60 | Out-Null
   } else {
     # Already running and our script already gone (it deletes itself first): a start the agent timed out on did begin,
     # and the retry must not fail on it. An older job of the same tag still running (its new script is still there)
@@ -506,7 +511,7 @@ function Wait-PveLinuxStudentJob([int]$Id, [string]$Tag, [int]$Minutes, [switch]
   # The job's exit status ends up in $PveJobRc[$Tag].
   $bsd = Test-PveIdBsd $Id
   $d = if ($bsd) { '/var/run/bf-loop' } else { '/run/bf-loop' }; $end = (Get-Date).AddMinutes($Minutes); $gone = 0
-  $alive = if ($bsd) { "pgrep -qF $d/$Tag.pid" } else { "systemctl is-active -q bf-loop-$Tag" }
+  $alive = if ($bsd) { Get-PveBsdAliveCmd "$d/$Tag.pid" } else { "systemctl is-active -q bf-loop-$Tag" }
   while ($true) {
     $s = $(try { Invoke-PveGuestSh $Id "if [ -e $d/$Tag.done ]; then echo True; elif $alive; then echo False; else echo gone; fi" 60 } catch { 'busy' })
     if ($s -eq 'True') { break }

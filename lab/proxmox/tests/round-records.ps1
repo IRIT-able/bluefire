@@ -347,6 +347,16 @@ for n in (1, 2, 5) if "--apply" in sys.argv else ():
   Reset-LinuxGuest; New-FakeVm bfl-v5 madeup-fv freebsd15; $null = Start-PveLinuxRound bfl-v5 3>&1; $script:Slept = 0; $Eng.atScore = { $Eng.down = $true; Set-FakeService stopped }
   Test-Void 'freebsd: service stopped while settling' bfl-v5 (Get-Thrown { Invoke-PveLinuxRun bfl-v5 "$sb/cfg" }) 'while the score settled|inactive|True|'
 
+  # ---------- a job still runs although the guest's own pgrep is broken (the fake one always fails) ----------
+  $live = bash -c "mkdir -p '$sb/run'; sleep 60 >/dev/null 2>&1 & echo `$!"; Set-Content "$sb/run/t1.pid" $live
+  Set-Content "$sb/run/t2.pid" 4194999; Remove-Item "$sb/run/t3.pid" -ErrorAction SilentlyContinue
+  Check 'freebsd: alive, dead and missing pid file' ((1..3 | ForEach-Object { Invoke-PveGuestSh 1 "if $(Get-PveBsdAliveCmd "/var/run/bf-loop/t$_.pid"); then echo yes; else echo no; fi" }) -join ' ') 'yes no no'
+  $script:BsdCmds = @(); $real = ${function:Invoke-PveGuestSh}
+  function Invoke-PveGuestSh([int]$Id, [string]$Script, [int]$TimeoutSec = 300) { $script:BsdCmds += $Script; if ($Script -match 't1\.done') { 'True' } }
+  $null = Wait-PveLinuxStudentJob ((Get-PveVm bfl-f).vmid) t1 1
+  Check 'freebsd: waiting for a job runs no pgrep in the guest' "$($script:BsdCmds.Count -gt 0) $([bool]($script:BsdCmds -match 'pgrep'))" 'True False'
+  ${function:Invoke-PveGuestSh} = $real; bash -c "kill $live" 2>$null
+
   # ---------- the report on these rows, and on old ones ----------
   '{"ts":"2026-01-01T00:00:00.1234567+00:00","name":"bf-old","scenario":"madeup-old","os":"win11","score":50,"penalties":0,"max":100,"misses":["x [fail] y: 0/5"],"note":"first pass","dir":"/nowhere"}' | Add-Content $Results
   'not json' | Add-Content $Results
