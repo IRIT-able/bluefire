@@ -160,9 +160,11 @@ function Invoke-PveGuest([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
   "$($s.'out-data')".TrimEnd()
 }
 function Write-PveGuestFile([int]$Id, [string]$Path, [string]$Text) {
-  for ($i = 1; ; $i++) {   # the Windows 11 agent restarts now and then: writing the same file again is harmless
+  # The Windows 11 agent restarts now and then: writing the same file again is harmless. A write that timed out can still
+  # hold the file ("being used by another process") for a while.
+  for ($i = 1; ; $i++) {
     try { Invoke-Pve POST "$(Get-PveNodePath)/qemu/$Id/agent/file-write" @{ file = $Path; content = $Text } | Out-Null; break }   # API limit ~60 KB
-    catch { if ($i -ge 4 -or "$_" -notmatch 'got timeout|guest agent is not running') { throw }; Start-Sleep 20 }
+    catch { if ($i -ge 6 -or "$_" -notmatch 'got timeout|guest agent is not running|being used by another process') { throw }; Start-Sleep 20 }
   }
 }
 function Read-PveGuestFile([int]$Id, [string]$Path) {   # agent/file-read: needs VM.GuestAgent.FileRead, not exec. Throws if the file is missing.
@@ -182,8 +184,13 @@ function Start-PveStudentJob([int]$Id, [string]$Tag, [string]$Script) {
 `$lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; `$ddc = (Get-ItemProperty `$lsa -ErrorAction SilentlyContinue).DisableDomainCreds
 if (`$ddc) { Set-ItemProperty `$lsa DisableDomainCreds 0 }
 schtasks.exe /create /tn bf-loop-$Tag /ru $TplUser /rp '$pw' /rl highest /sc once /st 00:00 /f /tr 'cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File $d\$Tag.ps1 <NUL' 2>&1 | Out-Null
+# A deleted task that has not started yet never does, and a slow guest can need a minute: the job's first act is to delete
+# its script, so wait for that (asking for the start once more on the way) before the task goes.
 `$r = schtasks.exe /run /tn bf-loop-$Tag 2>&1; `$failed = `$LASTEXITCODE
-if (-not `$failed) { Start-Sleep 3 }
+for (`$n = 1; -not `$failed -and `$n -le 180 -and (Test-Path $d\$Tag.ps1); `$n++) {
+  Start-Sleep 1
+  if (`$n -eq 60) { schtasks.exe /run /tn bf-loop-$Tag 2>&1 | Out-Null }   # ignored while the first one still runs
+}
 schtasks.exe /delete /tn bf-loop-$Tag /f 2>&1 | Out-Null
 if (`$ddc) { Set-ItemProperty `$lsa DisableDomainCreds `$ddc }
 if (`$failed) { throw `"schtasks /run: `$r`" }
