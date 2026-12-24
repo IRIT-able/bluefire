@@ -351,11 +351,15 @@ for n in (1, 2, 5) if "--apply" in sys.argv else ():
   $live = bash -c "mkdir -p '$sb/run'; sleep 60 >/dev/null 2>&1 & echo `$!"; Set-Content "$sb/run/t1.pid" $live
   Set-Content "$sb/run/t2.pid" 4194999; Remove-Item "$sb/run/t3.pid" -ErrorAction SilentlyContinue
   Check 'freebsd: alive, dead and missing pid file' ((1..3 | ForEach-Object { Invoke-PveGuestSh 1 "if $(Get-PveBsdAliveCmd "/var/run/bf-loop/t$_.pid"); then echo yes; else echo no; fi" }) -join ' ') 'yes no no'
-  $script:BsdCmds = @(); $real = ${function:Invoke-PveGuestSh}
+  $script:BsdCmds = @(); $realW = ${function:Write-PveLinuxGuestFile}; $real = ${function:Invoke-PveGuestSh}
   function Invoke-PveGuestSh([int]$Id, [string]$Script, [int]$TimeoutSec = 300) { $script:BsdCmds += $Script; if ($Script -match 't1\.done') { 'True' } }
   $null = Wait-PveLinuxStudentJob ((Get-PveVm bfl-f).vmid) t1 1
   Check 'freebsd: waiting for a job runs no pgrep in the guest' "$($script:BsdCmds.Count -gt 0) $([bool]($script:BsdCmds -match 'pgrep'))" 'True False'
-  ${function:Invoke-PveGuestSh} = $real; bash -c "kill $live" 2>$null
+  $script:OsType = 'l26'; $script:PveBsdIds = @{}; $script:BsdCmds = @(); function Write-PveLinuxGuestFile { }; Start-PveLinuxStudentJob ((Get-PveVm bfl-a).vmid) t9 'true'
+  Check 'linux: a job first keeps the desktop from suspending' ([bool]($script:BsdCmds -match 'systemd-inhibit --what=sleep:idle .*sleep infinity')) True
+  $script:OsType = 'other'; $script:PveBsdIds = @{}; $script:BsdCmds = @(); Start-PveLinuxStudentJob ((Get-PveVm bfl-f).vmid) t9 'true'
+  Check 'freebsd: no systemd there' ([bool]($script:BsdCmds -match 'systemd')) False
+  ${function:Invoke-PveGuestSh} = $real; bash -c "kill $live" 2>$null; ${function:Write-PveLinuxGuestFile} = $realW
 
   # ---------- the report on these rows, and on old ones ----------
   '{"ts":"2026-01-01T00:00:00.1234567+00:00","name":"bf-old","scenario":"madeup-old","os":"win11","score":50,"penalties":0,"max":100,"misses":["x [fail] y: 0/5"],"note":"first pass","dir":"/nowhere"}' | Add-Content $Results

@@ -501,6 +501,9 @@ rm -f $d/step
     # Already running and our script already gone (it deletes itself first): a start the agent timed out on did begin,
     # and the retry must not fail on it. An older job of the same tag still running (its new script is still there)
     # falls through, and systemd-run fails loudly instead of this run collecting the old job's output.
+    # Nobody touches the keyboard here, and Debian's desktop then suspends the machine in the middle of a long job. Held off
+    # until the next boot; best effort, a guest without it still plays.
+    Invoke-PveGuestSh $Id "systemctl is-active -q bf-loop-awake || systemd-run --quiet --collect --unit bf-loop-awake systemd-inhibit --what=sleep:idle --who=bf-loop --why=unattended-round --mode=block sleep infinity 2>/dev/null; true" 60 | Out-Null
     Invoke-PveGuestSh $Id "systemctl is-active -q bf-loop-$Tag && [ ! -e $d/$Tag.sh ] && exit 0; chown ${TplUser}: $d/$Tag.sh $ask; chmod 0700 $d/$Tag.sh $ask; systemctl reset-failed bf-loop-$Tag 2>/dev/null; systemd-run --quiet --unit bf-loop-$Tag --uid=$TplUser --gid=$TplUser /bin/bash $d/$Tag.sh" 60 | Out-Null
   }
 }
