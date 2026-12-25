@@ -564,7 +564,8 @@ function Add-PveEngineExclusion([int]$Id) {
   $s = "`$f = 'C:\Bluefire\bluefire-engine.exe'; if (@((Get-MpPreference).ExclusionPath) -notcontains `$f) { Add-MpPreference -ExclusionPath `$f }; @((Get-MpPreference).ExclusionPath) -contains `$f"
   for ($i = 1; $i -le 6; $i++) {
     $why = 'not in the list afterwards'
-    try { if ("$(Invoke-PveGuest $Id $s 60)".Trim() -eq 'True') { return $true } } catch { $why = "$_".Trim() }
+    # A guest on a slow disk (a backup on the host) needs minutes for its first Defender cmdlet: give the later tries more time.
+    try { if ("$(Invoke-PveGuest $Id $s $(if ($i -le 2) { 60 } else { 240 }))".Trim() -eq 'True') { return $true } } catch { $why = "$_".Trim() }
     if ($i -lt 6) { Start-Sleep 10 }
   }
   Write-Warning "VM $Id : no Defender exclusion for the scoring engine ($why); Defender may remove it"
