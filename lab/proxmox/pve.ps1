@@ -138,20 +138,43 @@ function Test-PveAgent([int]$Id) { try { Invoke-Pve POST "$(Get-PveNodePath)/qem
 function Wait-PveAgent([int]$Id, [int]$Minutes = 15) {
   $end = (Get-Date).AddMinutes($Minutes); while (-not (Test-PveAgent $Id)) { if ((Get-Date) -gt $end) { return $false }; Start-Sleep 5 }; $true
 }
+function Wait-PveGuestAnswer([int]$Id, [string]$GuestPid, [string]$Tag, [datetime]$End, [scriptblock]$Pause = { Start-Sleep 1 }) {
+  # The answer of one guest command. The agent keeps the answer of a command nobody asked about any more (its caller had timed
+  # out), and Windows hands out process numbers again: a later command with that number then got the OLD answer. A job's wait
+  # read "True" that way while the job still ran, and a README came back as "True". So each command prints its own tag first,
+  # and an answer without it is dropped: asking once more gives the next answer kept under that number.
+  $stray = $null
+  while ($true) {
+    & $Pause
+    $s = $null
+    try { $s = Invoke-Pve GET "$(Get-PveNodePath)/qemu/$Id/agent/exec-status?pid=$GuestPid" } catch {
+      # No more answers under this number, and the last one had no tag but an error: the command failed before it could print it.
+      if ($stray -and $stray.exitcode -and "$_" -match 'PID \S+ does not exist') { return $stray }
+      if ("$_" -notmatch 'got timeout|guest agent is not running') { throw }
+    }
+    if ($s.exited) {
+      $out = "$($s.'out-data')".TrimStart([char]0xFEFF)
+      if ($out.StartsWith($Tag)) { $s.'out-data' = $out.Substring($Tag.Length) -replace '^\r?\n', ''; return $s }
+      $stray = $s
+    }
+    if ((Get-Date) -gt $End) { return $null }
+  }
+}
+function New-PveGuestTag { 'BF#' + [guid]::NewGuid().ToString('n').Substring(0, 12) }
 function Invoke-PveGuest([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
   # PowerShell inside the guest as SYSTEM. Returns its output; throws if it fails. Keep $Script under ~10 KB (command line).
-  $pre = "`$ErrorActionPreference='Stop'; `$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8`n"
-  $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($pre + $Script))
   # The Windows 11 agent can restart while a command runs and forget it ("PID ... does not exist"): run it again, at most
   # three times. Callers are reads, /f creates and deletes, or a student job whose script deletes itself when it starts.
   for ($try = 1; ; $try++) {
+  $tag = New-PveGuestTag
+  $pre = "`$ErrorActionPreference='Stop'; `$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Out.WriteLine('$tag')`n"
+  $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($pre + $Script))
   try {
     for ($i = 1; ; $i++) {   # a busy guest (hardening run) can time the agent out: retry a few times
       try { $r = Invoke-Pve POST "$(Get-PveNodePath)/qemu/$Id/agent/exec" @{ command = @('powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc) }; break }
       catch { if ($i -ge 4 -or "$_" -notmatch 'got timeout|guest agent is not running') { throw }; Start-Sleep 20 }
     }
-    $end = (Get-Date).AddSeconds($TimeoutSec)
-    do { Start-Sleep 1; $s = try { Invoke-Pve GET "$(Get-PveNodePath)/qemu/$Id/agent/exec-status?pid=$($r.pid)" } catch { if ("$_" -notmatch 'got timeout|guest agent is not running') { throw } } } until ($s.exited -or (Get-Date) -gt $end)
+    $s = Wait-PveGuestAnswer $Id $r.pid $tag (Get-Date).AddSeconds($TimeoutSec)
     break
   } catch { if ($try -ge 3 -or "$_" -notmatch 'PID \S+ does not exist') { throw }; Write-Host "VM $Id : the guest agent lost the command ($($_.ToString().Trim())), running it again"; Start-Sleep 15 }
   }

@@ -127,12 +127,13 @@ $LinuxDiskGB = 25
 # ---------- guest agent, Linux side ----------
 function Invoke-PveGuestSh([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
   # bash inside the guest as root. Returns stdout; throws if it exits non-zero. Same retry rules as Invoke-PveGuest.
+  $tag = New-PveGuestTag; $Script = "echo '$tag'`n$Script"   # Wait-PveGuestAnswer: an old answer under the same process number is dropped
   for ($i = 1; ; $i++) {
     try { $r = Invoke-Pve POST "$(Get-PveNodePath)/qemu/$Id/agent/exec" @{ command = @((Get-PveGuestShell $Id), '-c', $Script) }; break }
     catch { if ($i -ge 4 -or "$_" -notmatch 'got timeout|guest agent is not running') { throw }; Start-Sleep 20 }
   }
-  $end = (Get-Date).AddSeconds($TimeoutSec); $ms = 125
-  do { Start-Sleep -Milliseconds $ms; $ms = [math]::Min(1000, $ms * 2); $s = try { Invoke-Pve GET "$(Get-PveNodePath)/qemu/$Id/agent/exec-status?pid=$($r.pid)" } catch { if ("$_" -notmatch 'got timeout|guest agent is not running') { throw } } } until ($s.exited -or (Get-Date) -gt $end)
+  $script:PveMs = 125
+  $s = Wait-PveGuestAnswer $Id $r.pid $tag (Get-Date).AddSeconds($TimeoutSec) { Start-Sleep -Milliseconds $script:PveMs; $script:PveMs = [math]::Min(1000, $script:PveMs * 2) }
   if (-not $s.exited) { throw "guest command still running after $TimeoutSec s" }
   if ($s.exitcode) { throw "guest command exited $($s.exitcode): $($s.'err-data') $($s.'out-data')" }
   "$($s.'out-data')".TrimEnd()
