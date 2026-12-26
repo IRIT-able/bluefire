@@ -333,10 +333,21 @@ func (b *FreeBSD) Service(name string) (Service, error) {
 	if _, code, err := b.Run("service", name, "enabled"); err == nil && code == 0 {
 		s.Startup = Auto
 	}
-	if _, code, err := b.Run("service", name, "onestatus"); err == nil && code == 0 {
-		s.Active = true
-	}
+	s.Active = b.running(name, s.Startup == Auto)
 	return s, nil
+}
+
+// running: "onestatus" also asks after the daemons of a script that are switched off (samba_server's winbindd) and then
+// says no although the wanted ones run. For an enabled service the plain "status" decides, which leaves those out.
+func (b *FreeBSD) running(name string, enabled bool) bool {
+	if _, code, err := b.Run("service", name, "onestatus"); err == nil && code == 0 {
+		return true
+	}
+	if !enabled {
+		return false // "status" of a disabled service can end with 0
+	}
+	_, code, err := b.Run("service", name, "status")
+	return err == nil && code == 0
 }
 
 func (b *FreeBSD) ServiceSet(name, startup string, active *bool) error {
@@ -350,8 +361,8 @@ func (b *FreeBSD) ServiceSet(name, startup string, active *bool) error {
 		}
 	}
 	if active != nil {
-		_, code, _ := b.Run("service", name, "onestatus")
-		running := code == 0
+		_, code, err := b.Run("service", name, "enabled")
+		running := b.running(name, err == nil && code == 0)
 		if *active && !running {
 			if err := b.must("service", name, "onestart"); err != nil {
 				return err
