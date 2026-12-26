@@ -146,7 +146,8 @@ function Invoke-PveGuestSh([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
 function Get-PveLinuxOs([string]$Scenario) {
   # Template key for a scenario, from its target: {os: ubuntu, versions: ["24.04"]}.
   $y = Get-Content (Get-PveScenarioFile $Scenario) -Raw
-  if ($y -notmatch '(?m)^target:\s*\{\s*os:\s*(\w+)\s*,\s*versions:\s*\[\s*"?([\d.]+)') { throw "$Scenario has no Linux target" }
+  # The same YAML in other spellings counts too: quoted keys and values, or the two keys on lines of their own.
+  if ($y -notmatch '(?m)^["'']?target["'']?:\s*\{?\s*["'']?os["'']?:\s*["'']?(\w+)["'']?\s*,?\s*["'']?versions["'']?:\s*(?:\[|-)\s*["'']?([\d.]+)') { throw "$Scenario has no Linux target" }
   $os = $Matches[1]; $ver = $Matches[2]
   foreach ($k in $LinuxOs.Keys) { $t = $LinuxOs[$k].target; if ($t[0] -eq $os -and ($ver -eq $t[1] -or $ver.StartsWith("$($t[1])."))) { return $k } }
   throw "no Linux template for $os $ver"
