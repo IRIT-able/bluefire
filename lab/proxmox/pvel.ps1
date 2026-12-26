@@ -72,11 +72,14 @@ function Send-PveLinuxToolkit([int]$Id) { # -> short commit of the copied branch
 # FreeBSD's qemu-ga hangs (until a reboot) on an agent message of about 4 KB or more, so a file write must stay well
 # under that: small files are written in pieces and joined in the guest, and the toolkit comes on a CD instead.
 $BsdChunk = 1200
+$LinuxChunk = 40000   # Proxmox takes at most 61440 characters per file write; paste 2 carries the whole config.conf as base64
 $BflVolLog = Join-Path $PSScriptRoot 'bfl-volumes.ndjson'   # every bfl- volume this side uploads (never committed)
 function Write-PveLinuxGuestFile([int]$Id, [string]$Path, [string]$Text) {
-  if (-not (Test-PveIdBsd $Id) -or $Text.Length -le $BsdChunk) { Write-PveGuestFile $Id $Path $Text; return }
+  $size = if (Test-PveIdBsd $Id) { $BsdChunk } else { $LinuxChunk }
+  if ($Text.Length -le $size) { Write-PveGuestFile $Id $Path $Text; return }
+  Invoke-PveGuestSh $Id "rm -f '$Path'.bfpart*" 30 | Out-Null   # pieces of a write that broke off would be joined in too
   $n = 0
-  for ($i = 0; $i -lt $Text.Length; $i += $BsdChunk) { Write-PveGuestFile $Id ("$Path.bfpart{0:d3}" -f $n) $Text.Substring($i, [Math]::Min($BsdChunk, $Text.Length - $i)); $n++ }
+  for ($i = 0; $i -lt $Text.Length; $i += $size) { Write-PveGuestFile $Id ("$Path.bfpart{0:d3}" -f $n) $Text.Substring($i, [Math]::Min($size, $Text.Length - $i)); $n++ }
   Invoke-PveGuestSh $Id "cat '$Path'.bfpart* > '$Path' && rm -f '$Path'.bfpart*" 30 | Out-Null
 }
 function Send-PveBsdToolkitCd([int]$Id, [string]$Br, [string]$Commit) {
