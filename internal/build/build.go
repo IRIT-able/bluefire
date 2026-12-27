@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -148,6 +149,7 @@ func Apply(res *scenario.Resolved, h host.Host, o Options) (_ *Result, err error
 	// scoring pass, the way the engine scores: each distinct system query runs
 	// once (on Windows a PowerShell start each, 1-5 s, about forty per pass).
 	var bad []string
+	var down []scenario.CheckDef // required services that do not run
 	if p, ok := h.(interface{ BeginPass() }); ok {
 		p.BeginPass()
 	}
@@ -166,10 +168,22 @@ func Apply(res *scenario.Resolved, h host.Host, o Options) (_ *Result, err error
 		}
 		if st != want {
 			bad = append(bad, fmt.Sprintf("  %s (%s): expected %v right after build, got %v: %s", c.ID, c.Type, want, st, evd))
+			if c.Type == "service.required" {
+				down = append(down, c)
+			}
 		}
 	}
 	if p, ok := h.(interface{ EndPass() }); ok {
 		p.EndPass() // undo() and what follows change the system again: read it live
+	}
+	for _, c := range down { // before undo: afterwards nobody can tell why
+		unit := stash[c.ID]["unit"]
+		if unit == "" {
+			unit, _ = c.Params["service"].(string)
+		}
+		if why := serviceWhy(h, unit); why != "" {
+			bad = append(bad, "  what "+unit+" says when it is started once more:", why)
+		}
 	}
 	if len(bad) > 0 {
 		undo()
@@ -644,3 +658,27 @@ func Revert(h host.Host, p engine.Paths, b *seal.Bundle, log io.Writer) []error 
 	h.RemoveAll(p.Data)
 	return errs
 }
+
+// serviceWhy starts a service that does not run once more and returns what it, the system log and its own log say, so that a
+// failed build names the reason. Empty on Windows, on a fake host and for a name that is not a plain service name.
+func serviceWhy(h host.Host, unit string) string {
+	script := ""
+	switch h.OS() {
+	case "freebsd":
+		script = `service "$1" onestart 2>&1 | tail -n 8; sleep 3; service "$1" onestatus 2>&1 | tail -n 2; grep -i -e "$1" /var/log/messages | tail -n 8`
+	case "linux":
+		script = `systemctl start "$1" 2>&1 | tail -n 4; sleep 3; systemctl is-active "$1"; journalctl -u "$1" -n 12 --no-pager -o cat`
+	}
+	if _, fake := h.(*host.Fake); fake || script == "" || !plainUnit.MatchString(unit) {
+		return ""
+	}
+	script += `; for f in /var/log/"$1".log /var/log/"$1"/*.log; do [ -s "$f" ] && { echo "$f:"; tail -n 6 "$f"; }; done 2>/dev/null`
+	out, _, _ := h.Run("sh", "-c", script, "sh", unit)
+	out = strings.TrimSpace(out)
+	if len(out) > 4000 {
+		out = out[:4000]
+	}
+	return "    " + strings.ReplaceAll(out, "\n", "\n    ")
+}
+
+var plainUnit = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]*$`)
