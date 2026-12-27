@@ -143,6 +143,16 @@ func Apply(res *scenario.Resolved, h host.Host, o Options) (_ *Result, err error
 		saveJournal()
 	}
 
+	defender := false
+	for _, c := range res.Checks {
+		defender = defender || strings.HasPrefix(c.Type, "win.defender")
+	}
+	if d, ok := h.(interface{ WaitDefender() error }); ok && defender {
+		if err := d.WaitDefender(); err != nil {
+			logf(&o, "  %v", err) // the pass below names the checks that need it
+		}
+	}
+
 	// Sanity pass: straight after injection every scored check must fail and
 	// every penalty check must pass, otherwise the image would start with free
 	// points or a standing penalty. The checks only read, so it runs as one

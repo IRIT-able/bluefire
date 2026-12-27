@@ -3,6 +3,7 @@ package checks
 import (
 	"strconv"
 	"strings"
+	"time"
 
 	"bluefire/internal/check"
 )
@@ -66,16 +67,24 @@ func (m *evtForensic) Inject(c *Ctx) error {
 // event logs so they do not give the answers away, and the evidence with them.
 func (m *evtForensic) AfterCleanup(c *Ctx) error { return m.writeEvent(c) }
 
+var eventRetryWait = 5 * time.Second
+
 func (m *evtForensic) writeEvent(c *Ctx) error {
 	if m.message == "" {
 		return nil
 	}
-	out, code, err := c.Host.Run("eventcreate.exe", "/L", "APPLICATION", "/T", strings.ToUpper(m.level), "/SO", m.source,
-		"/ID", strconv.Itoa(m.id), "/D", m.message)
-	if err != nil || code != 0 {
-		return ev2("eventcreate failed (exit %d): %s", code, strings.TrimSpace(out))
+	// "Access is denied" comes and goes on a busy machine, for the same event on the same image: a few more tries before the build ends.
+	for try := 1; ; try++ {
+		out, code, err := c.Host.Run("eventcreate.exe", "/L", "APPLICATION", "/T", strings.ToUpper(m.level), "/SO", m.source,
+			"/ID", strconv.Itoa(m.id), "/D", m.message)
+		if err == nil && code == 0 {
+			return nil
+		}
+		if try == 5 {
+			return ev2("eventcreate failed %d times (exit %d): %s", try, code, strings.TrimSpace(out))
+		}
+		time.Sleep(eventRetryWait)
 	}
-	return nil
 }
 
 // An event cannot be taken back out of a log; Revert removes the question only.

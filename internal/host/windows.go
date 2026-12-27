@@ -236,11 +236,22 @@ func (w *Windows) asSystem(script string) error {
 	return nil
 }
 
-// mpRetry runs a Defender preference cmdlet again (at most 4 tries, 15 s apart) while Defender's service does not
-// answer: 0x800106ba (RPC server unavailable) or 0x800106b5 (RPC server too busy). A Defender platform update during
-// the build restarts the service for a minute or two, and a build once failed on it.
+// mpRetry runs a Defender preference cmdlet again (at most 17 tries, 15 s apart) while Defender's service does not
+// answer: 0x800106ba (RPC server unavailable), 0x800106b5 (RPC server too busy) or 0x80041013 (its WMI provider did not load;
+// that code is only in the error's id, not in its text). A Defender platform update during
+// the build restarts the service for a minute or more, and builds failed on it. A stopped service is started.
 func mpRetry(cmd string) string {
-	return "for ($i = 1; ; $i++) { try { " + cmd + " -ErrorAction Stop; break } catch { if ($i -ge 4 -or \"$_\" -notmatch '0x800106b[a5]') { throw }; Start-Sleep 15 } }"
+	return "for ($i = 1; ; $i++) { try { " + cmd + " -ErrorAction Stop; break } catch { if ($i -ge 17 -or \"$_ $($_.FullyQualifiedErrorId)\" -notmatch '0x(800106b[a5]|80041013)') { throw }; Start-Service WinDefend -ErrorAction SilentlyContinue; Start-Sleep 15 } }"
+}
+
+// WaitDefender waits (as long as mpRetry does) until Defender's service answers a read. The build's sanity pass asks it only
+// once, so a service that is just restarting would fail a good image. On a time-out it says what state the service is in.
+func (w *Windows) WaitDefender() error {
+	if _, err := w.ps("$null = . { " + mpRetry("Get-MpPreference") + " }"); err != nil {
+		st, _ := w.ps("$s = Get-CimInstance Win32_Service -Filter \"Name='WinDefend'\"; \"WinDefend is $($s.State), start mode $($s.StartMode), exit code $($s.ExitCode); \" + ((Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7023, 7031, 7034, 7036, 7040 } -MaxEvents 60 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Defender Antivirus' } | Select-Object -First 5 | ForEach-Object { \"$($_.TimeCreated.ToString('HH:mm:ss')) $($_.Message)\" }) -join ' | ')")
+		return fmt.Errorf("Defender's service did not answer: %w (%s)", err, st)
+	}
+	return nil
 }
 
 func (w *Windows) ps(script string) (string, error) {
