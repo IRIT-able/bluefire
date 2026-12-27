@@ -269,7 +269,16 @@ func writeDocs(dir string, res *scenario.Resolved) error {
 	return nil
 }
 
+// setHome gives the commands a build runs a home folder. A build started by the guest agent has no HOME, and a package whose
+// set-up script asks for it (openssl's default paths do) then fails to install.
+func setHome(goos string) {
+	if goos != "windows" && os.Getenv("HOME") == "" {
+		os.Setenv("HOME", "/root")
+	}
+}
+
 func cmdBuild(args []string) int {
+	setHome(runtime.GOOS)
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	var seed seedFlag
 	fs.Var(&seed, "seed", "seed to resolve with")

@@ -4,6 +4,7 @@ This file logs what changed in bluefire: the scoring engine, the check kinds, th
 
 ## Pending (not on main yet)
 
+- (pending) Engine: a build started by the guest agent gives the commands it runs a home folder (`HOME=/root`) when none is set. A package whose set-up script asks for it failed to install, and the build stopped.
 - (pending) Pipeline: a practice VM on a slow disk gets up to 4 minutes per try, instead of 1, to take the Defender exclusion of the scoring engine's own file.
 - (pending) Pipeline: Windows practice VMs exclude the scoring engine's own file from Defender, at the end of a build and right after a round's revert. Defender took it for malware in about one round in ten, and those rounds had no score.
 - (pending) Pipeline: a job script that the Windows guest agent still holds open no longer blocks the next try. Every write gets a new file name, and the cleanup before a job stops only when the last job's output is in use. A round lost its fixes step to "being used by another process".
