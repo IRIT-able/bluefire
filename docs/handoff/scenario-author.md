@@ -27,6 +27,8 @@ After the build reverts all plants, every check has to pass. If a check fails on
 - **TestAllScenariosBuildClean** (internal/build): every scenario is built on seeds 1, 2, 3 and 99, scores zero while planted, and reverts.
 - **TestLineBackdoorsPassOnStock**: after build and revert, every line-backdoor check passes. Its needle must not match any line the stock OS ships.
 
+- **Install before you plant into it.** A plant that writes into a required program's folder (its settings file, a plug-in, a file beside its program) must come after an explicit check that the program stays installed. The engine adds its own install checks for required software only at the end of the build, so without the explicit check the plant runs before the program exists and the build fails.
+
 Also probe by hand: build, revert, tick, and list anything that still isn't passing. Each failure should be explained by an intended fix the player has to make, never by the stock image.
 
 ## Build-and-test loop (on the author's own machine)
