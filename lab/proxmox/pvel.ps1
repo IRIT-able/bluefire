@@ -338,7 +338,7 @@ function Get-PveLinuxToolsIso([switch]$Bsd) {
 function New-PveLinuxScenarioIso([string]$Scenario, [int]$Seed, [string]$Name) {
   # bfl-scen-<name>.iso (label BFSCEN): scenario with you = student, meta.env, pass.txt.
   # The answer key stays on the image until Save-PveLinuxAnswerKey runs after the score. Returns @{ vol; pass }.
-  $yaml = Set-PveScenarioTimeLimit ((Get-Content (Get-PveScenarioFile $Scenario) -Raw) -replace '(?m)^you:.*$', "you: {name: $TplUser}")
+  $yaml = Set-PveScenarioTimeLimit (Set-PveScenarioStudent (Get-Content (Get-PveScenarioFile $Scenario) -Raw))
   $tmp = Join-Path ([IO.Path]::GetTempPath()) "bfl-scen-$Name"; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $tmp | Out-Null
   $scn = Join-Path $tmp 'scenario.yaml'; Set-Content $scn $yaml -NoNewline
   & $BfExe validate $scn | Out-Null; if ($LASTEXITCODE) { throw "$Scenario does not validate" }

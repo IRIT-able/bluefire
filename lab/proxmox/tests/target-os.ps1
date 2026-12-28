@@ -13,6 +13,13 @@ try {
   Check 'a list in brackets on its own line' (Get-Os "target:`n  os: ubuntu`n  versions: [`"24.04`"]") 'ubuntu2404'
   Check 'Windows is not Linux' (Get-Os 'target: {os: windows, versions: ["11"]}') 'no Linux template for windows 11'
   Check 'no target at all' (Get-Os 'title: "x"') 'x has no Linux target'
+  # The player's account line: whatever spelling, one clean line comes out and the keys around it stay.
+  $want = "title: x|you: {name: $TplUser}|checks: []"
+  $you = [ordered]@{ 'one line' = 'you: {name: pat}'; 'one line with a comment' = 'you: {name: pat}   # the player'; 'a block' = "you:`n  name: pat`n  groups: [sudo]"
+    'a block with an empty line in it' = "you:`n  name: pat`n  `n  full: Pat"; 'braces over several lines' = "you: {`n  name: pat,`n  full: Pat`n}"; 'a quoted key' = '"you": {"name": "pat"}' }
+  foreach ($k in $you.Keys) { Check "you: $k" ((Set-PveScenarioStudent "title: x`n$($you[$k])`nchecks: []") -replace "`n", '|') $want }
+  Check 'you: Windows line ends' ((Set-PveScenarioStudent "title: x`r`nyou:`r`n  name: pat`r`nchecks: []") -replace "`r?`n", '|') $want
+  Check 'you: another key that starts the same stays' (Set-PveScenarioStudent "youth: 1`ntitle: x") "youth: 1`ntitle: x"
 } finally { Remove-Item $script:file }
 "$($script:n) checks, $($script:fail) failed"
 exit [int]($script:fail -gt 0)

@@ -46,6 +46,11 @@ function Set-PveScenarioTimeLimit([string]$Yaml) {
   }
   "$($Yaml.TrimEnd())`nengine: {time_limit: $m}`n"
 }
+function Set-PveScenarioStudent([string]$Yaml) {
+  # The player's account is the template's own. "you" may be one line, a block of indented lines, a {...} over several
+  # lines, or have a quoted key: all of it is replaced, since a left-over line makes the file invalid YAML.
+  $Yaml -replace '(?m)^["'']?you["'']?:[ \t]*(?:\{[^}]*\}[^\r\n]*|[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)', "you: {name: $TplUser}"
+}
 function Get-PveRoundDeadline($Rep) {   # when the engine's clock runs out, from /api/report; $null = the image has no time_limit
   if (-not $Rep -or -not $Rep.time_limit) { return $null }
   (Get-Date).AddSeconds([int]$Rep.time_limit * 60 - [int64]$Rep.elapsed)
@@ -338,7 +343,7 @@ function Get-PveToolsIso {
 
 function New-PveScenarioIso([string]$Scenario, [int]$Seed, [string]$Name) {
   # Scenario CD (scenario with login = student, seed, coach passphrase, hostname) + answer key. Returns @{ vol; pass }.
-  $yaml = Set-PveScenarioTimeLimit ((Get-Content "$RepoDir\scenarios\$Scenario.yaml" -Raw) -replace '(?m)^you:.*$', "you: {name: $TplUser}")
+  $yaml = Set-PveScenarioTimeLimit (Set-PveScenarioStudent (Get-Content "$RepoDir\scenarios\$Scenario.yaml" -Raw))
   $tmp = Join-Path ([IO.Path]::GetTempPath()) "bf-scen-$Name"; Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $tmp | Out-Null
   Set-Content "$tmp\scenario.yaml" $yaml -NoNewline
   $bf = $BfExe; $scn = Join-Path $tmp 'scenario.yaml'   # native exe: no backslash paths
