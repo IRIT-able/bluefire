@@ -662,7 +662,8 @@ function Start-PveLinuxRound([string]$Name) {
   "Next: write config.conf from those (docs/config-from-readme-linux.md in cp-linux-hardening), then  Invoke-PveLinuxRun $Name <config.conf>"
 }
 
-function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes = 2, [string]$Note = '') {
+function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes = 2, [string]$Note = '', [switch]$KeepOpen) {
+  # -KeepOpen (hard images): the scripts' own score goes to alone.json and the round stays open for a hunt by hand; Complete-PveLinuxRun ends it.
   # Paste 2 as the student: write config.conf, then apply every module unattended (APPLY on stdin, CP_ASSUME_YES=1;
   # ENABLE_LOCKOUT/FORENSICS_DONE forced to yes, since no one is at a terminal). Then settle and collect.
   $v = Get-PveVm $Name; Assert-PveOpenRound $v; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir/round.json" -Raw | ConvertFrom-Json
@@ -708,7 +709,8 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   Save-PveToolkitManifest $dir played { Read-PveLinuxToolkitManifest $id played }
   Set-Content "$dir/run.rc" $PveJobRc['run']   # '' = run-all.sh did not finish (time ran out or the job died)
   if ($PveJobRc['run'] -ne '0') { Write-Warning "$Name : run-all.sh exit status '$($PveJobRc['run'])' (see $dir/run.out)" }
-  Complete-PveLinuxRun $Name ([int]((Get-Date) - $t1).TotalSeconds) $SettleMinutes $Note
+  $ko = if ($KeepOpen) { @{ KeepOpen = $true } } else { @{} }
+  Complete-PveLinuxRun $Name ([int]((Get-Date) - $t1).TotalSeconds) $SettleMinutes $Note @ko
 }
 
 function Get-PveLinuxAnsweredBy([string]$RunOut) {   # who answered the forensics questions, from fq-fill.py's lines: counts only
@@ -716,7 +718,7 @@ function Get-PveLinuxAnsweredBy([string]$RunOut) {   # who answered the forensic
   if (Test-Path $RunOut) { foreach ($m in Select-String -LiteralPath $RunOut -Pattern '^\[fq\] \d+ (script|same|player|changed|blank)\s*$') { $o[$m.Matches[0].Groups[1].Value]++; $n++ } }
   if ($n) { $o }
 }
-function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 2, [string]$Note = '') {
+function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 2, [string]$Note = '', [switch]$KeepOpen) {
   # Wait until the score is max or has stood still for $SettleMinutes over at least two scoring passes, collect the run
   # log + coach debug view, append results.ndjson. Each wait presses the engine's own "Score now" (POST /score, a
   # competitor's button), so the passes come from that, not from the 60 s interval. Fixes that only take effect minutes
@@ -742,6 +744,10 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     Start-Sleep 20
   }
   if (-not $rep) { throw "$Name : no score report from the engine while settling; run Complete-PveLinuxRun $Name again" }
+  if ($KeepOpen -and (Save-PveAloneScore $dir $rep)) {
+    Set-PvePhase $Name 'hunting live, the round stays open'
+    "$Name : scripts alone $($rep.points + $rep.penalties)/$($rep.max). The round is still open$(if ($rj.deadline) { " until $(([datetime]$rj.deadline).ToString('HH:mm'))" }). Hunt with what a player sees, then end it with  Complete-PveLinuxRun $Name"; return
+  }
   # time_up read after the end is true for every ended round: take it from the settled report or the deadline itself.
   $timeUp = [bool]$rep.time_up -or (Test-PveTimeUp $rj.deadline)
   # End the round before anything shows the misses: one last pass, then the score is final, so the row records it and
@@ -781,6 +787,7 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     runExit = $(if (Test-Path "$dir/run.rc") { (Get-Content "$dir/run.rc" -Raw).Trim() } else { $null })
   }
   $fqBy = Get-PveLinuxAnsweredBy "$dir/run.out"; if ($fqBy) { $row.answeredBy = $fqBy }
+  Add-PveAloneScore $row $dir
   Add-PveRoundFields $row $dbg $(if (Test-Path "$dir/toolkit.txt") { "branch $($commit -replace '@[^@]*$')" } else { $CpTarUrl })
   $row | ConvertTo-Json -Compress -Depth 6 | Add-Content $Results
   $v = Get-PveVm $Name; $v.status = 'played'; $v.phase = ''; Save-PveVm $v

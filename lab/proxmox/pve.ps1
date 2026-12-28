@@ -914,7 +914,7 @@ function Assert-PveOpenRound($V, [switch]$Again) {
   $new = Get-ChildItem $Rounds -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^$([regex]::Escape($n))-\d{8}-\d{6}$" } | Sort-Object Name | Select-Object -Last 1
   if ($new -and $new.Name -gt (Split-Path $dir -Leaf)) { throw "$n : the start of its newest round ($($new.Name)) was cut off before it finished, and the VM record still names $(Split-Path $dir -Leaf). Nothing was run or scored. Start the round again (it reverts the VM first)." }
   if ($Again) {
-    if ($V.status -eq 'played' -and $V.phase -and $V.phase -notmatch '^settling') { throw "$n has no open round: its last start did not finish, or the round is void ($($V.phase)). Nothing was scored." }
+    if ($V.status -eq 'played' -and $V.phase -and $V.phase -notmatch '^(settling|hunting)') { throw "$n has no open round: its last start did not finish, or the round is void ($($V.phase)). Nothing was scored." }
     return
   }
   if (Get-PveResultRows | Where-Object { $_.dir -and (Split-Path $_.dir -Leaf) -eq (Split-Path $dir -Leaf) }) { throw "$n : the round $(Split-Path $dir -Leaf) has its results row already; start a new round to play again" }
@@ -959,7 +959,20 @@ function Stop-PveVoidRound($V, [string]$When, [int]$RunSec, [string]$Note, $Stat
   throw "$n : VOID round, not a score: $why. Do not run Complete again; revert and replay it, or rebuild the image if the program is lost again."
 }
 
-function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, [string]$Note = '') {
+function Save-PveAloneScore([string]$Dir, $Rep) {
+  # What the scripts and the answers got before anyone hunts by hand. The first one stays: a later call must not pass a
+  # hunted score off as the scripts'. $true = the round can stay open (its time is not up).
+  $f = "$Dir/alone.json"
+  if (-not (Test-Path $f)) { [ordered]@{ at = (Get-Date).ToString('o'); score = $Rep.points + $Rep.penalties; penalties = $Rep.penalties; max = $Rep.max } | ConvertTo-Json -Compress | Set-Content $f }
+  -not $Rep.time_up -and -not $Rep.ended
+}
+function Add-PveAloneScore($Row, [string]$Dir) {
+  if (-not (Test-Path "$Dir/alone.json")) { return }
+  $a = Get-Content "$Dir/alone.json" -Raw | ConvertFrom-Json; $Row.alone = $a.score; $Row.alonePenalties = $a.penalties; $Row.kind = 'hard'
+}
+
+function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, [string]$Note = '', [switch]$KeepOpen) {
+  # -KeepOpen (hard images): the scripts' own score goes to alone.json and the round stays open for a hunt by hand; Complete-PveRun ends it.
   # Paste 2 as the student: write the config (base64, as the one-paste command does) and run CP-Run.ps1 -ForensicsDone.
   # Then wait for the score to reach max or stop moving, collect timings/errors/misses and append to results.ndjson.
   $v = Get-PveVm $Name; Assert-PveOpenRound $v; $id = $v.vmid; $dir = $v.round; $rj = Get-Content "$dir\round.json" -Raw | ConvertFrom-Json
@@ -974,10 +987,11 @@ function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, 
   Start-PveStudentJob $id run "cd `$HOME\Desktop\$CpDir; [IO.File]::WriteAllBytes(`"`$PWD\cp-config.psd1`",[Convert]::FromBase64String('$b64')); powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -ForensicsDone"
   Wait-PveStudentJob $id run (Get-PveStepMinutes $dl 45) -Soft:($null -ne $dl) | Set-Content "$dir\run.out"
   $runSec = [int]((Get-Date) - $t1).TotalSeconds
-  Complete-PveRun $Name $runSec $SettleMinutes $Note
+  $ko = if ($KeepOpen) { @{ KeepOpen = $true } } else { @{} }
+  Complete-PveRun $Name $runSec $SettleMinutes $Note @ko
 }
 
-function Complete-PveRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 3, [string]$Note = '') {
+function Complete-PveRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 3, [string]$Note = '', [switch]$KeepOpen) {
   # After paste 2: wait for the score to reach max or stop moving, end the round, collect, append to results.ndjson.
   # Settling presses the engine's own "Score now" (POST /score, a competitor's button) between reads, so "stopped moving"
   # means at least two more full scoring passes with the same score and $SettleMinutes with no change. Re-runnable.
@@ -1018,6 +1032,10 @@ function Complete-PveRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinutes = 
     Start-Sleep 15
   }
   if (-not $rep) { throw "$Name : no score report from the engine while settling; run Complete-PveRun $Name again" }
+  if ($KeepOpen -and (Save-PveAloneScore $dir $rep)) {
+    Set-PvePhase $Name 'hunting live, the round stays open'
+    "$Name : scripts alone $($rep.points + $rep.penalties)/$($rep.max). The round is still open$(if ($rj.deadline) { " until $(([datetime]$rj.deadline).ToString('HH:mm'))" }). Hunt with what a player sees, then end it with  Complete-PveRun $Name"; return
+  }
 
   # End the round before anything shows the misses: the engine scores once more, then freezes the score for good, so
   # the row records the final score and nothing seen below can still change it. A frozen pass is instant, so /debug
@@ -1072,6 +1090,7 @@ catch { $code = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCo
     timeLimit = $rep.time_limit; timeUp = $timeUp
     timings = $timings; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
   }
+  Add-PveAloneScore $row $dir
   Add-PveRoundFields $row $guest.debug $CpZip
   $row | ConvertTo-Json -Compress -Depth 6 | Add-Content $Results
   $v = Get-PveVm $Name; $v.status = 'played'; $v.phase = ''; Save-PveVm $v

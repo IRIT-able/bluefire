@@ -379,6 +379,21 @@ for n in (1, 2, 5) if "--apply" in sys.argv else ():
   Set-Content "$sb/debug.html" $script:Html
   $py = python3 -c "import sys,json; sys.path.insert(0,sys.argv[1]); import misses; print(json.dumps(misses.types_from_debug(open(sys.argv[2]).read()),separators=(',',':')))" "$src/lab/proxmox/tools" "$sb/debug.html"
   Check 'report: old rows are read the same way as new ones' $py (Get-PveCheckTypes $script:Html | ConvertTo-Json -Compress -Depth 4)
+  # ---------- a round kept open for a hunt by hand ----------
+  foreach ($k in @(@('bf-ko', 'win11', ''), @('bfl-ko', 'debian12', 'Linux'))) {
+    Reset-LinuxGuest; Set-FakeClock 2; New-FakeVm $k[0] "madeup-$($k[0])" $k[1]; $null = & "Start-Pve$($k[2])Round" $k[0] 3>&1; $n0 = @(Get-Content $Results).Count
+    $out = "$(& "Invoke-Pve$($k[2])Run" $k[0] "$sb/cfg" -SettleMinutes 0 -KeepOpen 3>&1)"; $v = Get-PveVm $k[0]
+    Check "$($k[0]): kept open: not ended, no row, nothing that shows the misses" "$($Eng.ended) $($Eng.debugAsked) $(@(Get-Content $Results).Count - $n0) $($v.phase) $($out -match 'scripts alone 70/')" 'False 0 0 hunting live, the round stays open True'
+    $Eng.points = 90; $null = & "Complete-Pve$($k[2])Run" $k[0] -SettleMinutes 0 -KeepOpen 3>&1
+    Check "$($k[0]): a second look keeps the scripts' own score" "$((Get-Content "$($v.round)/alone.json" -Raw | ConvertFrom-Json).score) $($Eng.ended)" '70 False'
+    $null = & "Complete-Pve$($k[2])Run" $k[0] -SettleMinutes 0 3>&1; $r = Last
+    Check "$($k[0]): ended: both scores in the row" "$($Eng.ended) $(@(Get-Content $Results).Count - $n0) $($r.score) $($r.alone) $($r.alonePenalties) $($r.kind)" 'True 1 90 70 0 hard'
+  }
+  $keepRep2 = ${function:Get-FakeJson}; function Get-FakeJson([string]$Url) { $j = & $keepRep2 $Url | ConvertFrom-Json; if ($Url -match 'report') { $j.time_up = $true }; $j | ConvertTo-Json -Compress }
+  Set-FakeClock 2; New-FakeVm bf-kt madeup-kt win11; $null = Start-PveRound bf-kt 3>&1; $null = Invoke-PveRun bf-kt "$sb/cfg" -SettleMinutes 0 -KeepOpen 3>&1; $r = Last
+  Check 'time up: the round ends and is recorded even with -KeepOpen' "$($Eng.ended) $($r.name) $($r.alone)" 'True bf-kt 70'
+  Set-Item function:Get-FakeJson $keepRep2
+
 } catch { $script:fail++; "FAIL stopped: $_`n$($_.ScriptStackTrace)" }
 finally { Remove-Item $sb -Recurse -Force -ErrorAction SilentlyContinue }
 "$($script:n) checks, $($script:fail) failed"

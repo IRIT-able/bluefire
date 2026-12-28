@@ -196,6 +196,10 @@ Per practice VM. A Server round is about 10 to 15 minutes to final score; allow 
    score (an image built before the review page answers 404: its round stays open and it has no key), and only then
    collects the run log, `CP-Errors`, per-module `[t]` timings and the coach debug view, computes
    the misses and appends a line to `results.ndjson`. `Complete-PveRun <name>` redoes this collection if the shell died.
+   **Hard images:** `Invoke-PveRun ... -KeepOpen` (Linux: `Invoke-PveLinuxRun ... -KeepOpen`) settles, saves the
+   scripts' own score in `alone.json` and leaves the round open. Hunt by hand with what a player sees, inside the round's
+   time, then end it with `Complete-PveRun <name>` / `Complete-PveLinuxRun <name>`: the row gets the end score, and
+   `alone` and `kind: hard` with it.
 
 **Linux and FreeBSD**
 
