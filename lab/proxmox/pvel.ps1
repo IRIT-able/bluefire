@@ -669,7 +669,7 @@ function Start-PveLinuxRound([string]$Name) {
   "Next: write config.conf from those (docs/config-from-readme-linux.md in cp-linux-hardening), then  Invoke-PveLinuxRun $Name <config.conf>"
 }
 
-function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes = 2, [string]$Note = '', [switch]$KeepOpen) {
+function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes = 2, [string]$Note = '', [switch]$KeepOpen, [switch]$AcceptAnyway) {
   # -KeepOpen (hard images): the scripts' own score goes to alone.json and the round stays open for a hunt by hand; Complete-PveLinuxRun ends it.
   # Paste 2 as the student: write config.conf, then apply every module unattended (APPLY on stdin, CP_ASSUME_YES=1;
   # ENABLE_LOCKOUT/FORENSICS_DONE forced to yes, since no one is at a terminal). Then settle and collect.
@@ -702,6 +702,16 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   } else { Write-Warning "$Name : no $dir/answers.json: only the answer script answers the forensics questions" }
   $fq64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($ans)); $fill = "/home/$TplUser/.cache/fq-fill.py"
   Write-PveLinuxGuestFile $id $fill ((Get-Content (Join-Path $PveDir 'linux/fq-fill.py') -Raw) -replace "`r", '')
+  # The answers must be ACCEPTED before any fix: a fix made before its question is answered costs a penalty. Type them
+  # in now, let the engine score once and count what the competitor's report lists; fewer than all stops here (no fix
+  # has run), unless -AcceptAnyway (the player looked again and gave up on the rest).
+  if ($ans -ne '{}') {
+    $acc = Test-PveLinuxForensicsAccepted $id $dir $fill $fq64
+    $rj | Add-Member -Force -NotePropertyName fqAccepted -NotePropertyValue $acc.accepted; $rj | Add-Member -Force -NotePropertyName fqTotal -NotePropertyValue $acc.total
+    $rj | ConvertTo-Json | Set-Content "$dir/round.json"
+    "$Name : forensics $($acc.accepted) of $($acc.total) accepted before the fixes$(if ($acc.missing) { " (not accepted: $($acc.missing -join ', '))" })"
+    if ($acc.missing -and -not $AcceptAnyway) { throw "$Name : not every forensics answer is accepted; no fix has run. Correct $dir/answers.json and run again, or pass -AcceptAnyway" }
+  }
   $t1 = Get-Date
   Set-PvePhase $Name 'run-all.sh --apply (paste 2)'
   # With cpBranch set, paste 2 runs the branch as it is now (fixes made after paste 1 included); the copy from paste 1
@@ -720,6 +730,18 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
   Complete-PveLinuxRun $Name ([int]((Get-Date) - $t1).TotalSeconds) $SettleMinutes $Note @ko
 }
 
+function Test-PveLinuxForensicsAccepted([int]$Id, [string]$Dir, [string]$Fill, [string]$Fq64) {
+  # Types the answers into the Forensics Question files (fq-fill.py, as paste 2 does), presses "Score now" once and reads
+  # the report a competitor sees: the gained "Forensics Question N" titles are the accepted answers. Changes nothing else.
+  $total = @(Select-String -LiteralPath "$Dir/forensics-questions.txt" -Pattern '^===== Forensics Question (\d+)' -AllMatches | % { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique).Count
+  Start-PveLinuxStudentJob $Id fqcheck "sudo -A python3 -I $Fill '$Fq64' /home/$TplUser/Desktop"
+  Wait-PveLinuxStudentJob $Id fqcheck 5 | Out-Null
+  try { Invoke-PveGuestSh $Id "$(Get-PveHttpCmd $Id http://127.0.0.1:8640/score 'x=1') >/dev/null" 600 | Out-Null } catch { }
+  $rep = Get-PveLinuxReport $Id
+  $ok = @($rep.gained | % { if ("$($_.title)" -match '^Forensics Question (\d+)\b') { [int]$Matches[1] } } | Sort-Object -Unique)
+  $all = @(Select-String -LiteralPath "$Dir/forensics-questions.txt" -Pattern '^===== Forensics Question (\d+)' | % { [int]$_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+  [pscustomobject]@{ accepted = $ok.Count; total = $total; missing = @($all | ? { $_ -notin $ok }) }
+}
 function Get-PveLinuxAnsweredBy([string]$RunOut) {   # who answered the forensics questions, from fq-fill.py's lines: counts only
   $o = [ordered]@{ script = 0; same = 0; player = 0; changed = 0; blank = 0 }; $n = 0
   if (Test-Path $RunOut) { foreach ($m in Select-String -LiteralPath $RunOut -Pattern '^\[fq\] \d+ (script|same|player|changed|blank)\s*$') { $o[$m.Matches[0].Groups[1].Value]++; $n++ } }
