@@ -7,7 +7,7 @@ function Check([string]$What, $Got, $Want) { $script:n++; if ("$Got" -ne "$Want"
 # The guest functions, taken out of run.ps1 (the script itself builds when it runs).
 $run = Join-Path $PSScriptRoot '../../fast/run.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($run, [ref]$null, [ref]$null)
-foreach ($want in 'Wait-WindowsUpdateDone', 'Clear-UpdateLeftovers') {
+foreach ($want in 'Wait-WindowsUpdateDone', 'Clear-UpdateLeftovers', 'Clear-RoomAtEnd') {
   $fn = @($ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $want }, $true))
   if ($fn.Count -ne 1) { throw "run.ps1 has no function $want" }
   . ([scriptblock]::Create($fn[0].Extent.Text))
@@ -118,6 +118,12 @@ Check 'the component store too' "$(Invoke-Room 1.2, 2.4, 8.1) $($script:ran -joi
 Check 'all three, and what is left is said' "$(Invoke-Room 1.2, 2.4, 4.4, 6.9) $($script:ran -join ',')" '6.9 cmd.exe,dism.exe,compact.exe'
 Check 'one that fails does not stop the build' "$(Clear-UpdateLeftovers -Free { 2 } -Do { throw 'x' } 6>$null)" '2'
 
+# At the end of the build: the same clean-up once more, and nothing it does fails the build.
+$script:gb = @(1.5, 2.6, 9.0); $script:ran = @()
+Check 'end: room made before the snapshot' "$(Clear-RoomAtEnd -Free { $script:gb[$script:ran.Count] } -Do { param($e, $a, $l) $script:ran += $e } 6>$null) $($script:ran -join ',')" '9 cmd.exe,dism.exe'
+Check 'end: enough room, nothing done' "$(Clear-RoomAtEnd -Free { 12 } -Do { throw 'not called' } 6>$null)" '12'
+Check 'end: a clean-up that breaks does not fail the build' "$(try { Clear-RoomAtEnd -Free { throw 'no volume' } 6>$null; 'kept' } catch { 'failed' })" 'kept'
+Check 'run.ps1 calls it after Windows Update is resumed and before the shut-down' ([bool]((Get-Content $run -Raw) -match '(?s)Resume-WindowsUpdate\s*\r?\n\$null = Clear-RoomAtEnd.*Stop-Computer -Force\s*$')) 'True'
 # The host: which builds wait, and what the phase says.
 . (Join-Path $PSScriptRoot '../pve.ps1')
 Check 'Windows 11 waits' (Get-PveWuWaitMinutes "name: x`nos: windows-11`n") $PveWuWaitMinutes

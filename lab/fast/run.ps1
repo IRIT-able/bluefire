@@ -136,6 +136,12 @@ function Clear-UpdateLeftovers([double]$Want = 8, [scriptblock]$Free = { [Math]:
   Write-Host "BF-DISK: $gb GB free on C:$(if ($did) { " (was $was; $($did -join ', '))" })"
   $gb
 }
+# The same once more at the very end, before the ready state the 'practice' snapshot is taken from: the scenario's programs may
+# have filled the disk again, and no round should start on a nearly full disk. It never fails a build that is otherwise complete.
+function Clear-RoomAtEnd([double]$Want = 8, [scriptblock]$Free, [scriptblock]$Do) {
+  $a = @{ Want = $Want }; if ($Free) { $a.Free = $Free }; if ($Do) { $a.Do = $Do }
+  try { Clear-UpdateLeftovers @a } catch { Write-Host "BF-DISK: the clean-up at the end did not run ($_); the build is kept" }
+}
 function Stop-Failed([string]$Why) { Remove-BuildExclusion; Resume-WindowsUpdate; "BF-FAILED: $Why"
   New-Item -ItemType Directory -Force C:\ProgramData\Bluefire | Out-Null; Set-Content C:\ProgramData\Bluefire\status.json '{"stage":"failed"}'   # lab/proxmox/STATUS.md
   Stop-Transcript | Out-Null; exit 1 }
@@ -210,6 +216,7 @@ Remove-Item C:\bf -Recurse -Force -ErrorAction SilentlyContinue
 if ($rc -ne 0) { Stop-Failed "bluefire build exited with $rc (it reverted itself; see above)" }
 Remove-BuildExclusion
 Resume-WindowsUpdate
+$null = Clear-RoomAtEnd
 
 # Clean up: the launcher, its task, setup leftovers and this log (it lists the answers).
 schtasks.exe /delete /tn bf-launch /f | Out-Null
