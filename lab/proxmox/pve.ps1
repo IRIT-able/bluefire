@@ -113,6 +113,8 @@ function Send-PveFile([string]$File, [string]$Storage, [string]$Content, [string
   # Upload an ISO (content iso) or a disk image (content import) unless the storage already has it. Returns the volume id.
   # -Replace: a file whose name does not change with its content (a scenario or install CD) is deleted and sent again,
   # so a copy left by a failed earlier attempt is never reused.
+  # Two builds started together send the same tools CD: Proxmox refuses the second copy ("File exists"). It waits for the first one
+  # (up to 5 minutes) and uses that: the name holds the content's hash, and the size must be the file's.
   $vol = "${Storage}:$Content/$Name"
   if (Invoke-Pve GET "$(Get-PveNodePath)/storage/$Storage/content?content=$Content" | Where-Object volid -eq $vol) {
     if (-not $Replace) { return $vol }
@@ -121,9 +123,16 @@ function Send-PveFile([string]$File, [string]$Storage, [string]$Content, [string
   $h = Join-Path ([IO.Path]::GetTempPath()) "pve-hdr-$PID.txt"; Set-Content $h "Authorization: PVEAPIToken=$(Get-PveToken)"   # header file: the token stays off the command line
   try { $r = & $(if ($IsWindows) { 'curl.exe' } else { 'curl' }) -sS -k --fail-with-body -H "@$h" -F "content=$Content" -F "filename=@$File;filename=$Name" "$(Get-PveUrl)/api2/json$(Get-PveNodePath)/storage/$Storage/upload" }
   finally { Remove-Item $h }
-  if ($LASTEXITCODE) { throw "upload of $File failed: $r" }
-  Wait-PveTask ($r | ConvertFrom-Json).data 120
-  $vol
+  $bad = if ($LASTEXITCODE) { "upload of $File failed: $r" } else { try { Wait-PveTask ($r | ConvertFrom-Json).data 120 | Out-Null } catch { "$_" } }
+  if (-not $bad) { return $vol }
+  if ($Replace -or $bad -notmatch '(?i)file exists|already exists') { throw $bad }
+  $size = (Get-Item -LiteralPath $File).Length
+  for ($i = 0; $i -lt 60; $i++) {
+    $have = Invoke-Pve GET "$(Get-PveNodePath)/storage/$Storage/content?content=$Content" | Where-Object volid -eq $vol
+    if ($have -and [int64]$have.size -eq $size) { return $vol }
+    Start-Sleep 5
+  }
+  throw "$bad (another build was sending it, but it is not complete after 5 minutes)"
 }
 function Remove-PveVolume([string]$Vol) {
   $st = $Vol.Split(':')[0]; try { Wait-PveTask (Invoke-Pve DELETE "$(Get-PveNodePath)/storage/$st/content/$([uri]::EscapeDataString($Vol))") } catch { "could not delete $Vol : $_" }
