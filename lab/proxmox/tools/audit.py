@@ -20,7 +20,7 @@ Checks that ask to create something (a README task) are left out: an audit canno
 Per-check detail goes to ROUND_DIR/audit-coverage.json, which holds answers and stays in the private round folder; what is printed
 and what goes in results.ndjson are counts and categories only. Needs only Python 3.
 """
-import argparse, collections, datetime as dt, glob, html, json, os, re, subprocess, sys, tempfile
+import argparse, collections, datetime as dt, faulthandler, glob, html, json, os, re, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import misses
@@ -239,7 +239,8 @@ MODE_CHECKS = {"file.permissions", "bsd.chflags", "file.capability", "suid.unaut
 
 
 def lit(s):
-    return re.escape(s).replace(r"\ ", r"\s+")
+    # a run of spaces is one \s+: "\s+\s+\s+\s+" on a long line full of spaces searches for hours
+    return re.sub(r"(?:\\?\s)+", lambda m: r"\s+", re.escape(s.strip()))
 
 
 def path_rx(p):
@@ -518,6 +519,8 @@ def main():
     x = sp.add_parser("backfill"); x.add_argument("results"); x.add_argument("--out", required=True); x.add_argument("--rounds"); x.add_argument("--scenarios"); x.add_argument("--bluefire"); x.add_argument("--toolkit")
     x.add_argument("--since", type=dt.date.fromisoformat); x.add_argument("--types")
     a = ap.parse_args()
+    if a.cmd in ("verify", "coverage"):   # inside a round: never hold it up
+        faulthandler.dump_traceback_later(240, exit=True)
     if a.cmd == "verify":
         print(json.dumps(verify(read(a.script), read(a.audit), read(a.out) if a.out else None, a.sec)))
     elif a.cmd == "coverage":

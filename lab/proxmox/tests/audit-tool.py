@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tools/audit.py on made-up audits, plans and results: python3 lab/proxmox/tests/audit-tool.py   (needs only Python 3 and git)"""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.join(os.path.dirname(HERE), "tools")
@@ -122,6 +122,14 @@ class Judge(unittest.TestCase):
         self.assertEqual(judge("file.prohibited", p, {"file from no package: /opt/madeup/run.sh": 2}, []), "flagged")
         self.assertEqual(judge("file.prohibited", p, {}, ["  1 root /opt/madeup/run.sh"]), "shown")
         self.assertEqual(judge("file.prohibited", p, {}, ["  1 root /opt/madeup/run.shx", "/opt/other"]), "notShown")
+
+    def test_spaces_do_not_make_the_search_endless(self):
+        p = ['add `        <madeUp mode="Off" />` to C:\\madeup\\web.config']
+        t0 = time.time()
+        self.assertNotEqual(judge("backdoor.line", p, {}, [" " * 600 + "x", "a " * 400]), "shown")
+        self.assertLess(time.time() - t0, 5)
+        self.assertEqual(judge("backdoor.line", p, {}, ['  web.config:  <madeUp   mode="Off" />']), "shown")
+        self.assertEqual(audit.lit("  a  b c\\ d "), r"a\s+b\s+c\\\s+d")
 
     def test_whole_names_only(self):
         self.assertNotEqual(judge("service.prohibited", ["ensure service emberd"], {"unit novemberd.service": 1}, ["emberd2"]), "flagged")
