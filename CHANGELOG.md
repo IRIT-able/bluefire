@@ -4,6 +4,7 @@ This file logs what changed in bluefire: the scoring engine, the check kinds, th
 
 ## Pending (not on main yet)
 
+- (pending) Pipeline: a Windows 11 build installs what Windows Update offers before the plants, so a round no longer spends its first hour on the month's cumulative update. It waits until the installer is idle, TiWorker and TrustedInstaller are quiet for two minutes and no restart is pending (one restart when one is), at most 45 minutes over all boots; nothing is switched off and the template stays as it is. The build's phase says "waiting for Windows Update", its time limit grows by 45 minutes, and its build line gives the minutes it waited. Server builds do not wait.
 - (pending) Engine: a build started by the guest agent gives the commands it runs a home folder (`HOME=/root`) when none is set. A package whose set-up script asks for it failed to install, and the build stopped.
 - (pending) Pipeline: a practice VM on a slow disk gets up to 4 minutes per try, instead of 1, to take the Defender exclusion of the scoring engine's own file.
 - (pending) Pipeline: Windows practice VMs exclude the scoring engine's own file from Defender, at the end of a build and right after a round's revert. Defender took it for malware in about one round in ten, and those rounds had no score.

@@ -49,6 +49,59 @@ function Complete-PowerShellNgen([bool]$Domain) {
   $bad = @(foreach ($a in $need) { & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\ngen.exe" install $a /nologo 2>&1 | Out-Null; if ($LASTEXITCODE) { ($a -split ',')[0] } })
   "PowerShell libraries: $($need.Count) loaded uncompiled, compiled in $([int]$sw.Elapsed.TotalSeconds) s$(if ($bad) { "; left as they are: $($bad -join ', ')" })"
 }
+# Windows 11 builds (meta.json wuWaitMinutes, set by the Proxmox host): a fresh clone of the template installs the month's
+# cumulative update in its first hour, so a round's audit on it took 30-50 min instead of 5-10. Before the plants, Windows
+# Update installs what it offers now; nothing is switched off and the template stays as it is. Done when the installer is idle,
+# TiWorker and TrustedInstaller use no processor for 2 minutes and no restart is pending. One restart when one is pending; at
+# most wuWaitMinutes over all boots, then the build goes on and says so. The result stays in $wuMark for the host.
+$wuMark = 'C:\Windows\Temp\bf-wu-wait.json'
+function Get-WuState {
+  $busy = try { [bool](New-Object -ComObject Microsoft.Update.Installer).IsBusy } catch { $false }
+  $cpu = [double](@(Get-Process TiWorker, TrustedInstaller -ErrorAction SilentlyContinue) | Measure-Object CPU -Sum).Sum
+  $cv = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion'
+  $pfro = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations
+  [pscustomobject]@{ busy = $busy; cpu = $cpu
+    reboot = (Test-Path "$cv\Component Based Servicing\RebootPending") -or (Test-Path "$cv\WindowsUpdate\Auto Update\RebootRequired") -or [bool]@($pfro | Where-Object { $_ }).Count }
+}
+# Search, download and install what Windows Update offers now (what Settings > Check for updates does), in the background.
+function Start-WuInstall {
+  Start-Job {
+    $s = New-Object -ComObject Microsoft.Update.Session
+    $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+    if (-not $r.Updates.Count) { return 'Windows Update offers nothing to install' }
+    foreach ($u in $r.Updates) { if (-not $u.EulaAccepted) { $u.AcceptEula() } }
+    $d = $s.CreateUpdateDownloader(); $d.Updates = $r.Updates; [void]$d.Download()
+    $i = $s.CreateUpdateInstaller(); $i.Updates = $r.Updates; $x = $i.Install()
+    "$($r.Updates.Count) update(s) installed, result code $($x.ResultCode), restart needed: $($x.RebootRequired)"
+  }
+}
+# Returns 'done', 'limit' or 'restart' (the caller restarts; this task runs again and the wait goes on from $wuMark).
+# lab/proxmox/tests/wu-wait.ps1 replaces $Probe, $Now, $Sleep and $Install.
+function Wait-WindowsUpdateDone([int]$Limit, [scriptblock]$Probe = { Get-WuState }, [scriptblock]$Now = { Get-Date },
+    [scriptblock]$Sleep = { Start-Sleep 30 }, [scriptblock]$Install = { Start-WuInstall }) {
+  $m = if (Test-Path $wuMark) { Get-Content $wuMark -Raw | ConvertFrom-Json } else { [pscustomobject]@{ start = (& $Now).ToString('o'); restarted = $false; minutes = 0; end = '' } }
+  $t0 = [datetime]$m.start; $job = & $Install; $told = $false; $quiet = $null; $lastCpu = $null; $said = [datetime]::MinValue
+  while ($true) {
+    $tNow = & $Now; $min = [int][Math]::Floor(($tNow - $t0).TotalMinutes)
+    if ($min -ge $Limit) { $end = 'limit'; break }
+    $s = & $Probe
+    $jobBusy = $job -and "$($job.State)" -eq 'Running'
+    if ($job -and -not $jobBusy -and -not $told) { $told = $true
+      if ($job -is [System.Management.Automation.Job]) { Write-Host "BF-WU: $(@(Receive-Job $job 2>&1) -join '; ')" } }
+    $cpuBusy = $null -ne $lastCpu -and ($s.cpu - $lastCpu) -ge 1; $lastCpu = $s.cpu
+    if ($jobBusy -or $s.busy -or $cpuBusy) { $quiet = $null }
+    elseif (-not $quiet) { $quiet = $tNow }
+    elseif (($tNow - $quiet).TotalMinutes -ge 2) { $end = if ($s.reboot -and -not $m.restarted) { 'restart' } else { 'done' }; break }
+    if (($tNow - $said).TotalMinutes -ge 1) { $said = $tNow
+      Write-Host "BF-WU: waiting for Windows Update before the plants ($min of $Limit min; $(@($(if ($jobBusy) { 'installing' }), $(if ($s.busy) { 'installer busy' }), $(if ($cpuBusy) { 'TiWorker working' }), $(if ($s.reboot) { 'restart pending' })) -ne $null -join ', '))" }
+    & $Sleep
+  }
+  if ($end -eq 'restart') { $m.restarted = $true } else { $m.minutes = $min; $m.end = $end }
+  $m | ConvertTo-Json -Compress | Set-Content $wuMark
+  if ($end -eq 'done') { Write-Host "BF-WU: Windows Update done after $min min$(if ($m.restarted) { ' (one restart)' })" }
+  elseif ($end -eq 'limit') { Write-Host "BF-WU: Windows Update still busy after $Limit min: the build goes on without waiting longer" }
+  $end
+}
 function Stop-Failed([string]$Why) { Remove-BuildExclusion; Resume-WindowsUpdate; "BF-FAILED: $Why"
   New-Item -ItemType Directory -Force C:\ProgramData\Bluefire | Out-Null; Set-Content C:\ProgramData\Bluefire\status.json '{"stage":"failed"}'   # lab/proxmox/STATUS.md
   Stop-Transcript | Out-Null; exit 1 }
@@ -88,6 +141,10 @@ if ($meta.domain -and (Get-CimInstance Win32_ComputerSystem).DomainRole -lt 4) {
 }
 
 # Stage 3: build.
+if ($meta.wuWaitMinutes) {
+  if ((Wait-WindowsUpdateDone ([int]$meta.wuWaitMinutes)) -eq 'restart') {
+    Write-Host 'BF-WU: a restart is pending: restarting once (this task runs again)'; Stop-Transcript | Out-Null; Restart-Computer -Force; exit 0 }
+}
 if ($meta.domain) {
   # The first boot of a new DC takes minutes before Active Directory answers.
   for ($i = 0; $i -lt 60; $i++) { try { Get-ADDomain -ErrorAction Stop | Out-Null; break } catch { Start-Sleep 10 } }

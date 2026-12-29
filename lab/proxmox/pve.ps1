@@ -341,6 +341,11 @@ function Get-PveToolsIso {
   Send-PveFile $iso (Get-PveCfg).isoStorage iso
 }
 
+# Windows 11 builds wait for Windows Update before the plants (lab/fast/run.ps1 Wait-WindowsUpdateDone): a fresh clone otherwise
+# installs the month's cumulative update during the first round. At most this many minutes; the build's own limit grows by as much.
+$PveWuWaitMinutes = 45
+function Get-PveWuWaitMinutes([string]$Yaml) { if ($Yaml -match 'os:\s*windows' -and $Yaml -notmatch 'os:\s*windows-server') { $PveWuWaitMinutes } else { 0 } }
+
 function New-PveScenarioIso([string]$Scenario, [int]$Seed, [string]$Name) {
   # Scenario CD (scenario with login = student, seed, coach passphrase, hostname) + answer key. Returns @{ vol; pass }.
   $yaml = Set-PveScenarioTimeLimit (Set-PveScenarioStudent (Get-Content "$RepoDir\scenarios\$Scenario.yaml" -Raw))
@@ -355,7 +360,7 @@ function New-PveScenarioIso([string]$Scenario, [int]$Seed, [string]$Name) {
   # The answer key stays on the image until the round ends. Save-PveAnswerKey writes it after the score.
   $pass = [guid]::NewGuid().ToString('N')
   $hostname = ('BF-' + ($Name -replace '^bf-', '' -replace '[^A-Za-z0-9-]', '')).ToUpper(); $hostname = $hostname.Substring(0, [Math]::Min(15, $hostname.Length)).TrimEnd('-')
-  @{ seed = $Seed; pass = $pass; hostname = $hostname; iis = [bool]($yaml -match 'critical:\s*\[[^\]]*\b(iis|ftp)\b'); domain = $(if ($yaml -match '(?m)^domain:\s*["'']?([A-Za-z0-9.-]+)') { $Matches[1] } else { '' }) } | ConvertTo-Json | Set-Content "$tmp\meta.json"
+  @{ seed = $Seed; pass = $pass; hostname = $hostname; wuWaitMinutes = (Get-PveWuWaitMinutes $yaml); iis = [bool]($yaml -match 'critical:\s*\[[^\]]*\b(iis|ftp)\b'); domain = $(if ($yaml -match '(?m)^domain:\s*["'']?([A-Za-z0-9.-]+)') { $Matches[1] } else { '' }) } | ConvertTo-Json | Set-Content "$tmp\meta.json"
   $iso = Join-Path $IsoDir "bf-scen-$Name.iso"; New-IsoFromFolder $tmp $iso 'BFSCEN'; Remove-Item $tmp -Recurse -Force
   try { $vol = Send-PveFile $iso (Get-PveCfg).isoStorage iso -Replace } finally { Remove-Item $iso }   # it holds the answers; -Replace: never boot a CD left by an earlier attempt
   @{ vol = $vol; pass = $pass }
@@ -434,11 +439,18 @@ function Save-PveBuildLog($V) {
   } catch { "`n  The build log could not be saved: $($_.Exception.Message)" }
 }
 
+# The build phase for the last line of the guest's build log: $null when it stays as it is.
+function Get-PveBuildPhase([string]$Last, [string]$Phase) {
+  if ($Last -match '^BF-WU: waiting') { $w = "waiting for Windows Update before the plants (at most $PveWuWaitMinutes min)"; if ($Phase -ne $w) { return $w } }
+  elseif ($Phase -like 'waiting for Windows Update*' -and $Last -and $Last -notmatch '^BF-WU: (a restart|waiting)') { return 'building' }
+  $null
+}
+
 function Complete-PvePracticeVm([string]$Name, [int]$TimeoutMinutes = 90) {
   # Drive the build (bf-launch: run 1 renames + reboots, run 2 builds) and accept it only when the guest shows a real
   # build: bf-launch gone (run.ps1 deletes it on success), C:\Bluefire, README.html and the Forensics Question files.
   # A power-off or a quiet VM is not proof (a VMware build once powered off after 6 min with nothing built).
-  $v = Get-PveVm $Name; $id = $v.vmid; $t0 = Get-Date; $end = $t0.AddMinutes($TimeoutMinutes); $kick = [datetime]::MinValue; $kickBoot = $null; $gone = 0
+  $v = Get-PveVm $Name; $id = $v.vmid; $t0 = Get-Date; $end = $t0.AddMinutes($TimeoutMinutes + $(if ($v.os -eq 'win11') { $PveWuWaitMinutes } else { 0 })); $kick = [datetime]::MinValue; $kickBoot = $null; $gone = 0
   if (-not (Test-PveVmOurs $id $Name)) { throw "$Name : VM $id no longer exists" }
   $wantFq = $v.scenario -and ((Get-Content "$RepoDir\scenarios\$($v.scenario).yaml" -Raw) -match 'type:\s*forensics\.')
   while ($true) {
@@ -453,6 +465,8 @@ function Complete-PvePracticeVm([string]$Name, [int]$TimeoutMinutes = 90) {
       return "$Name FAILED: $($v.error)$(Save-PveBuildLog $v)"
     }
     if ($p) { $gone = 0 }
+    # The guest's Windows Update wait (one log line a minute): the phase says so, so a quiet build is not taken for a stuck one.
+    if ($p) { $ph = Get-PveBuildPhase "$($p.last)" "$($v.phase)"; if ($null -ne $ph) { Set-PvePhase $Name $ph; $v = Get-PveVm $Name } }
     # domain: scenarios. run.ps1 promoted the server and rebooted; bf-launch still holds the local student's credential,
     # which a domain controller no longer has (4625, 0xC0000064), so it never starts again. Once per VM, re-register it as
     # <NETBIOS>\student with the template password. The password goes in a file the script reads and deletes at once:
@@ -496,7 +510,9 @@ try {
   # tpl2-win11 may carry a one-shot helper task from making the template (it opened Defender settings): not part of the image.
   try { Invoke-PveGuest $id 'schtasks.exe /delete /tn bf-open-tp /f 2>$null | Out-Null; $true' 60 | Out-Null } catch { }
   [void](Add-PveEngineExclusion $id)   # part of the image, so it holds from the first second of every round
-  "$Name built in $([int]((Get-Date) - $t0).TotalMinutes) min ($($p.fq) forensics questions); shutting down..."
+  $wu = try { "$(Invoke-PveGuest $id 'if (Test-Path C:\Windows\Temp\bf-wu-wait.json) { Get-Content C:\Windows\Temp\bf-wu-wait.json -Raw; Remove-Item C:\Windows\Temp\bf-wu-wait.json -Force }' 60)".Trim() | Where-Object { $_ } | ConvertFrom-Json } catch { $null }
+  if ($wu) { $v = Get-PveVm $Name; $v.phase = ''; $v.wuWaitMinutes = [int]$wu.minutes; $v.wuWaitEnd = "$($wu.end)"; $v.wuRestarted = [bool]$wu.restarted; Save-PveVm $v }
+  "$Name built in $([int]((Get-Date) - $t0).TotalMinutes) min ($($p.fq) forensics questions$(if ($wu) { "; waited $([int]$wu.minutes) min for Windows Update$(if ($wu.end -eq 'limit') { ', its limit' })$(if ($wu.restarted) { ', one restart' })" })); shutting down..."
   Stop-PveVm $id
   if ((Get-PveStatus $id) -ne 'stopped') { throw "$Name did not shut down" }
   Invoke-Pve PUT "$(Get-PveNodePath)/qemu/$id/config" @{ delete = 'ide2,ide3' } | Out-Null
