@@ -4,6 +4,7 @@ This file logs what changed in bluefire: the scoring engine, the check kinds, th
 
 ## Pending (not on main yet)
 
+- Windows 11 builds: up to 60 minutes for Windows Update, and when the time is up with a restart pending, that restart is still made (20 more minutes to settle). Without it the next MSI setup of the build waited until it timed out.
 - Proxmox pipeline: a command of more than 1000 characters to a FreeBSD guest goes over as a file in pieces. The guest agent's port there takes no line over about 1900 bytes; a longer one stopped the agent until the next reboot.
 - (pending) Pipeline: a Windows 11 build installs what Windows Update offers before the plants, so a round no longer spends its first hour on the month's cumulative update. It waits until the installer is idle, TiWorker and TrustedInstaller are quiet for two minutes and no restart is pending (one restart when one is), at most 45 minutes over all boots; nothing is switched off and the template stays as it is. The build's phase says "waiting for Windows Update", its time limit grows by 45 minutes, and its build line gives the minutes it waited. Server builds do not wait.
 - (pending) Engine: a build started by the guest agent gives the commands it runs a home folder (`HOME=/root`) when none is set. A package whose set-up script asks for it failed to install, and the build stopped.

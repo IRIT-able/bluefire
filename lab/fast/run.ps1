@@ -53,7 +53,9 @@ function Complete-PowerShellNgen([bool]$Domain) {
 # cumulative update in its first hour, so a round's audit on it took 30-50 min instead of 5-10. Before the plants, Windows
 # Update installs what it offers now; nothing is switched off and the template stays as it is. Done when the installer is idle,
 # TiWorker and TrustedInstaller use no processor for 2 minutes and no restart is pending. One restart when one is pending; at
-# most wuWaitMinutes over all boots, then the build goes on and says so. The result stays in $wuMark for the host.
+# most wuWaitMinutes over all boots, then the build goes on and says so. When the time is up with a restart pending, that restart is
+# still made and gets up to 20 minutes to settle: with one pending, the next MSI setup of the build waits until it times out.
+# The result stays in $wuMark for the host.
 $wuMark = 'C:\Windows\Temp\bf-wu-wait.json'
 function Get-WuState {
   $busy = try { [bool](New-Object -ComObject Microsoft.Update.Installer).IsBusy } catch { $false }
@@ -86,11 +88,12 @@ function Start-WuInstall {
 # lab/proxmox/tests/wu-wait.ps1 replaces $Probe, $Now, $Sleep and $Install.
 function Wait-WindowsUpdateDone([int]$Limit, [scriptblock]$Probe = { Get-WuState }, [scriptblock]$Now = { Get-Date },
     [scriptblock]$Sleep = { Start-Sleep 30 }, [scriptblock]$Install = { Start-WuInstall }) {
-  $m = if (Test-Path $wuMark) { Get-Content $wuMark -Raw | ConvertFrom-Json } else { [pscustomobject]@{ start = (& $Now).ToString('o'); restarted = $false; minutes = 0; end = '' } }
+  $m = if (Test-Path $wuMark) { Get-Content $wuMark -Raw | ConvertFrom-Json } else { [pscustomobject]@{ start = (& $Now).ToString('o'); restarted = $false; late = $false; minutes = 0; end = '' } }
+  $grace = if ($m.late) { 20 } else { 0 }
   $t0 = [datetime]$m.start; $job = & $Install; $told = $false; $quiet = $null; $lastCpu = $null; $said = [datetime]::MinValue
   while ($true) {
     $tNow = & $Now; $min = [int][Math]::Floor(($tNow - $t0).TotalMinutes)
-    if ($min -ge $Limit) { $end = 'limit'; break }
+    if ($min -ge $Limit + $grace) { $end = 'limit'; if (-not $m.late -and (& $Probe).reboot) { $m.late = $true; $end = 'restart' }; break }
     $s = & $Probe
     $jobBusy = $job -and "$($job.State)" -eq 'Running'
     if ($job -and -not $jobBusy -and -not $told) { $told = $true

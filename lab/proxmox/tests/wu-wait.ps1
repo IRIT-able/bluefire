@@ -72,6 +72,21 @@ Check 'busy for ever: 45 min' (Mark).minutes 45
 Check 'busy for ever: the end is written' (Mark).end 'limit'
 Check 'busy for ever: the guest slept 30 s a round' $script:sleeps 90
 
+# The time is up and a restart is pending (the installer never came to rest): the restart is still made, once, and what follows gets
+# 20 minutes to settle; then the build goes on in any case.
+Set-Case { S -Busy $true -Reboot $true }
+Check 'limit with a restart pending: restart' (Invoke-Wait) 'restart'
+Check 'limit with a restart pending: at 45 min' (($script:clock - [datetime]'2026-12-29T02:00:00').TotalMinutes) 45
+$script:clock = $script:clock.AddMinutes(3)
+Set-Case { param($m) S -Busy ($m -lt 55) } -KeepMark
+Check 'after the late restart: it may settle' (Invoke-Wait) 'done'
+Check 'after the late restart: 57 min' (Mark).minutes 57
+Set-Case { S -Busy $true -Reboot $true }
+$null = Invoke-Wait
+Set-Case { S -Busy $true -Reboot $true } -KeepMark
+Check 'only one late restart: then the limit' (Invoke-Wait) 'limit'
+Check 'only one late restart: 65 min' (Mark).minutes 65
+
 # The limit counts over the boots: a restart at minute 40, and the next boot reaches the limit after 5 more minutes.
 Set-Case { param($m) S -Busy ($m -lt 38) -Reboot $true }
 Check 'late restart' (Invoke-Wait) 'restart'

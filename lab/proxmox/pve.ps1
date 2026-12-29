@@ -342,8 +342,9 @@ function Get-PveToolsIso {
 }
 
 # Windows 11 builds wait for Windows Update before the plants (lab/fast/run.ps1 Wait-WindowsUpdateDone): a fresh clone otherwise
-# installs the month's cumulative update during the first round. At most this many minutes; the build's own limit grows by as much.
-$PveWuWaitMinutes = 45
+# installs the month's cumulative update during the first round. At most this many minutes, and 20 more after a late restart; the
+# build's own limit grows by both.
+$PveWuWaitMinutes = 60
 function Get-PveWuWaitMinutes([string]$Yaml) { if ($Yaml -match 'os:\s*windows' -and $Yaml -notmatch 'os:\s*windows-server') { $PveWuWaitMinutes } else { 0 } }
 
 function New-PveScenarioIso([string]$Scenario, [int]$Seed, [string]$Name) {
@@ -450,7 +451,7 @@ function Complete-PvePracticeVm([string]$Name, [int]$TimeoutMinutes = 90) {
   # Drive the build (bf-launch: run 1 renames + reboots, run 2 builds) and accept it only when the guest shows a real
   # build: bf-launch gone (run.ps1 deletes it on success), C:\Bluefire, README.html and the Forensics Question files.
   # A power-off or a quiet VM is not proof (a VMware build once powered off after 6 min with nothing built).
-  $v = Get-PveVm $Name; $id = $v.vmid; $t0 = Get-Date; $end = $t0.AddMinutes($TimeoutMinutes + $(if ($v.os -eq 'win11') { $PveWuWaitMinutes } else { 0 })); $kick = [datetime]::MinValue; $kickBoot = $null; $gone = 0
+  $v = Get-PveVm $Name; $id = $v.vmid; $t0 = Get-Date; $end = $t0.AddMinutes($TimeoutMinutes + $(if ($v.os -eq 'win11') { $PveWuWaitMinutes + 25 } else { 0 })); $kick = [datetime]::MinValue; $kickBoot = $null; $gone = 0
   if (-not (Test-PveVmOurs $id $Name)) { throw "$Name : VM $id no longer exists" }
   $wantFq = $v.scenario -and ((Get-Content "$RepoDir\scenarios\$($v.scenario).yaml" -Raw) -match 'type:\s*forensics\.')
   while ($true) {
