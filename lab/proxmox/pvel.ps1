@@ -128,8 +128,15 @@ function Get-PveGuestShell([int]$Id) {
 $LinuxDiskGB = 25
 
 # ---------- guest agent, Linux side ----------
+$BsdMaxCommand = 1000   # characters; quoting and the request around them come on top
 function Invoke-PveGuestSh([int]$Id, [string]$Script, [int]$TimeoutSec = 300) {
   # bash inside the guest as root. Returns stdout; throws if it exits non-zero. Same retry rules as Invoke-PveGuest.
+  # FreeBSD: the agent's port is a terminal at 9600 baud that takes one line of about 1900 bytes, and a request is one line. A
+  # longer one kills the agent until the next reboot. So a long command goes over as a file, in pieces, and only its call is sent.
+  if ($Script.Length -gt $BsdMaxCommand -and (Test-PveIdBsd $Id)) {
+    $f = "/tmp/.bf-$([guid]::NewGuid().ToString('n').Substring(0, 10))"; Write-PveLinuxGuestFile $Id $f $Script
+    $Script = "$(Get-PveGuestShell $Id) $f; r=`$?; rm -f $f; exit `$r"
+  }
   $tag = New-PveGuestTag; $Script = "echo '$tag'`n$Script"   # Wait-PveGuestAnswer: an old answer under the same process number is dropped
   for ($i = 1; ; $i++) {
     try { $r = Invoke-Pve POST "$(Get-PveNodePath)/qemu/$Id/agent/exec" @{ command = @((Get-PveGuestShell $Id), '-c', $Script) }; break }
