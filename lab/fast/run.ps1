@@ -63,16 +63,23 @@ function Get-WuState {
   [pscustomobject]@{ busy = $busy; cpu = $cpu
     reboot = (Test-Path "$cv\Component Based Servicing\RebootPending") -or (Test-Path "$cv\WindowsUpdate\Auto Update\RebootRequired") -or [bool]@($pfro | Where-Object { $_ }).Count }
 }
-# Search, download and install what Windows Update offers now (what Settings > Check for updates does), in the background.
+# Search, download and install what Windows Update gives every machine by itself (what Settings > Check for updates does), in the
+# background. Never a new Windows version, a preview or an optional update: the image stays the version the scenario was made for.
+# An update with licence terms of its own is left out too.
 function Start-WuInstall {
   Start-Job {
     $s = New-Object -ComObject Microsoft.Update.Session
-    $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
-    if (-not $r.Updates.Count) { return 'Windows Update offers nothing to install' }
-    foreach ($u in $r.Updates) { if (-not $u.EulaAccepted) { $u.AcceptEula() } }
-    $d = $s.CreateUpdateDownloader(); $d.Updates = $r.Updates; [void]$d.Download()
-    $i = $s.CreateUpdateInstaller(); $i.Updates = $r.Updates; $x = $i.Install()
-    "$($r.Updates.Count) update(s) installed, result code $($x.ResultCode), restart needed: $($x.RebootRequired)"
+    $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and IsAssigned=1 and BrowseOnly=0 and Type='Software'")
+    $take = New-Object -ComObject Microsoft.Update.UpdateColl; $left = @()
+    foreach ($u in $r.Updates) {
+      $upgrade = @($u.Categories | Where-Object { $_.CategoryID -eq '3689bdc8-b205-4af4-8d4a-a63924c5e9d5' }).Count -or $u.Title -match '(?i)feature update|\bpreview\b|^Windows 11, version'
+      if ($upgrade -or -not $u.EulaAccepted) { $left += $u.Title } else { [void]$take.Add($u) }
+    }
+    $note = if ($left) { "; left out: $($left -join ' | ')" }
+    if (-not $take.Count) { return "Windows Update offers nothing to install$note" }
+    $d = $s.CreateUpdateDownloader(); $d.Updates = $take; [void]$d.Download()
+    $i = $s.CreateUpdateInstaller(); $i.Updates = $take; $x = $i.Install()
+    "$($take.Count) update(s) installed, result code $($x.ResultCode), restart needed: $($x.RebootRequired)$note"
   }
 }
 # Returns 'done', 'limit' or 'restart' (the caller restarts; this task runs again and the wait goes on from $wuMark).
