@@ -88,11 +88,16 @@ function Start-WuInstall {
 # lab/proxmox/tests/wu-wait.ps1 replaces $Probe, $Now, $Sleep and $Install.
 function Wait-WindowsUpdateDone([int]$Limit, [scriptblock]$Probe = { Get-WuState }, [scriptblock]$Now = { Get-Date },
     [scriptblock]$Sleep = { Start-Sleep 30 }, [scriptblock]$Install = { Start-WuInstall }) {
-  $m = if (Test-Path $wuMark) { Get-Content $wuMark -Raw | ConvertFrom-Json } else { [pscustomobject]@{ start = (& $Now).ToString('o'); restarted = $false; late = $false; minutes = 0; end = '' } }
+  $m = if (Test-Path $wuMark) { Get-Content $wuMark -Raw | ConvertFrom-Json } else { [pscustomobject]@{ last = (& $Now).ToString('o'); elapsed = 0.0; restarted = $false; late = $false; minutes = 0; end = '' } }
   $grace = if ($m.late) { 20 } else { 0 }
-  $t0 = [datetime]$m.start; $job = & $Install; $told = $false; $quiet = $null; $lastCpu = $null; $said = [datetime]::MinValue
+  # Minutes are added up round by round, never read off the clock: a clone starts some hours off and is set right in the middle of
+  # the wait ("-88 of 60 min"). A step the clock cannot have made counts as one sleep, or as 2 minutes over a restart.
+  $el = [double]$m.elapsed; $last = [datetime]$m.last; $jump = if ($el) { 2 } else { 0.5 }
+  $job = & $Install; $told = $false; $quiet = $null; $lastCpu = $null; $said = -1.0
   while ($true) {
-    $tNow = & $Now; $min = [int][Math]::Floor(($tNow - $t0).TotalMinutes)
+    $tNow = & $Now; $step = ($tNow - $last).TotalMinutes; $last = $tNow
+    if ($step -lt 0 -or $step -gt 10) { $step = $jump }
+    $jump = 0.5; $el += $step; $min = [int][Math]::Floor($el + 0.001)
     if ($min -ge $Limit + $grace) { $end = 'limit'; if (-not $m.late -and (& $Probe).reboot) { $m.late = $true; $end = 'restart' }; break }
     $s = & $Probe
     $jobBusy = $job -and "$($job.State)" -eq 'Running'
@@ -100,17 +105,36 @@ function Wait-WindowsUpdateDone([int]$Limit, [scriptblock]$Probe = { Get-WuState
       if ($job -is [System.Management.Automation.Job]) { Write-Host "BF-WU: $(@(Receive-Job $job 2>&1) -join '; ')" } }
     $cpuBusy = $null -ne $lastCpu -and ($s.cpu - $lastCpu) -ge 1; $lastCpu = $s.cpu
     if ($jobBusy -or $s.busy -or $cpuBusy) { $quiet = $null }
-    elseif (-not $quiet) { $quiet = $tNow }
-    elseif (($tNow - $quiet).TotalMinutes -ge 2) { $end = if ($s.reboot -and -not $m.restarted) { 'restart' } else { 'done' }; break }
-    if (($tNow - $said).TotalMinutes -ge 1) { $said = $tNow
+    elseif ($null -eq $quiet) { $quiet = $el }
+    elseif (($el - $quiet) -ge 1.999) { $end = if ($s.reboot -and -not $m.restarted) { 'restart' } else { 'done' }; break }
+    if ($said -lt 0 -or ($el - $said) -ge 0.999) { $said = $el
       Write-Host "BF-WU: waiting for Windows Update before the plants ($min of $Limit min; $(@($(if ($jobBusy) { 'installing' }), $(if ($s.busy) { 'installer busy' }), $(if ($cpuBusy) { 'TiWorker working' }), $(if ($s.reboot) { 'restart pending' })) -ne $null -join ', '))" }
     & $Sleep
   }
+  $m.elapsed = $el; $m.last = $last.ToString('o')
   if ($end -eq 'restart') { $m.restarted = $true } else { $m.minutes = $min; $m.end = $end }
   $m | ConvertTo-Json -Compress | Set-Content $wuMark
   if ($end -eq 'done') { Write-Host "BF-WU: Windows Update done after $min min$(if ($m.restarted) { ' (one restart)' })" }
   elseif ($end -eq 'limit') { Write-Host "BF-WU: Windows Update still busy after $Limit min: the build goes on without waiting longer" }
   $end
+}
+# Room for the scenario's programs. A big monthly update leaves 1 to 2 GB free on a 40 GB clone, and then every installer ends with
+# exit 1603. Below $Want GB: the downloaded packages go, then the component store's old versions, then Windows' own files are kept
+# compressed; each only while it is still needed, each with a time limit. Returns the free GB. Nothing a player or a check looks at.
+# lab/proxmox/tests/wu-wait.ps1 replaces $Free and $Do.
+function Clear-UpdateLeftovers([double]$Want = 8, [scriptblock]$Free = { [Math]::Round((Get-Volume -DriveLetter C).SizeRemaining / 1GB, 1) },
+    [scriptblock]$Do = { param($exe, $a, $limit) $p = Start-Process $exe $a -PassThru -WindowStyle Hidden; if (-not $p.WaitForExit($limit * 60000)) { try { $p.Kill() } catch { } } }) {
+  $was = $gb = & $Free; $did = @()
+  foreach ($x in @(
+      @('downloaded updates', 'cmd.exe', '/c rd /s /q C:\Windows\SoftwareDistribution\Download', 5),
+      @('old component versions', 'dism.exe', '/Online /Cleanup-Image /StartComponentCleanup /ResetBase /Quiet /NoRestart', 30),
+      @('Windows files compressed', 'compact.exe', '/compactos:always', 20))) {
+    if ($gb -ge $Want) { break }
+    try { & $Do $x[1] $x[2] $x[3] | Out-Null; $did += $x[0] } catch { $did += "$($x[0]) failed: $_" }
+    $gb = & $Free
+  }
+  Write-Host "BF-DISK: $gb GB free on C:$(if ($did) { " (was $was; $($did -join ', '))" })"
+  $gb
 }
 function Stop-Failed([string]$Why) { Remove-BuildExclusion; Resume-WindowsUpdate; "BF-FAILED: $Why"
   New-Item -ItemType Directory -Force C:\ProgramData\Bluefire | Out-Null; Set-Content C:\ProgramData\Bluefire\status.json '{"stage":"failed"}'   # lab/proxmox/STATUS.md
@@ -154,6 +178,8 @@ if ($meta.domain -and (Get-CimInstance Win32_ComputerSystem).DomainRole -lt 4) {
 if ($meta.wuWaitMinutes) {
   if ((Wait-WindowsUpdateDone ([int]$meta.wuWaitMinutes)) -eq 'restart') {
     Write-Host 'BF-WU: a restart is pending: restarting once (this task runs again)'; Stop-Transcript | Out-Null; Restart-Computer -Force; exit 0 }
+  $gb = Clear-UpdateLeftovers
+  if ($gb -lt 3) { Stop-Failed "the disk is full: $gb GB free on C: after Windows Update and the clean-up" }
 }
 if ($meta.domain) {
   # The first boot of a new DC takes minutes before Active Directory answers.

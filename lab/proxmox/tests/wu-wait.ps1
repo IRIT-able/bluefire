@@ -7,10 +7,11 @@ function Check([string]$What, $Got, $Want) { $script:n++; if ("$Got" -ne "$Want"
 # The guest functions, taken out of run.ps1 (the script itself builds when it runs).
 $run = Join-Path $PSScriptRoot '../../fast/run.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($run, [ref]$null, [ref]$null)
-$want = 'Wait-WindowsUpdateDone'
-$fn = @($ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $want }, $true))
-if ($fn.Count -ne 1) { throw "run.ps1 has no function $want" }
-. ([scriptblock]::Create($fn[0].Extent.Text))
+foreach ($want in 'Wait-WindowsUpdateDone', 'Clear-UpdateLeftovers') {
+  $fn = @($ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $want }, $true))
+  if ($fn.Count -ne 1) { throw "run.ps1 has no function $want" }
+  . ([scriptblock]::Create($fn[0].Extent.Text))
+}
 $wuMark = Join-Path ([IO.Path]::GetTempPath()) "bf-wu-wait-test-$PID.json"
 
 # One step of the made-up clock is 30 s (the guest sleeps 30 s a round). $States: what the guest answers at minute 0, 1, 2 ...
@@ -93,7 +94,29 @@ Check 'late restart' (Invoke-Wait) 'restart'
 Set-Case { S -Busy $true } -KeepMark
 Check 'the limit counts over both boots' (Invoke-Wait) 'limit'
 Check 'the limit counts over both boots: 45 min' (Mark).minutes 45
+
+# The guest's clock is set 3 hours back (or forward) in the middle of the wait, or over the restart: the minutes go on as if nothing was.
+foreach ($h in -3, 3) {
+  Set-Case { S -Busy $true }; $script:hop = $h
+  $got = Wait-WindowsUpdateDone 45 -Probe { S -Busy $true } -Now { $script:clock } -Install { $null } -Sleep {
+    $script:sleeps++; $script:clock = $script:clock.AddSeconds(30); if ($script:sleeps -eq 20) { $script:clock = $script:clock.AddHours($script:hop) } } 6>$null
+  Check "clock $h h in the wait: the limit" $got 'limit'
+  Check "clock $h h in the wait: 90 rounds" $script:sleeps 90
+  Set-Case { param($m) S -Busy ($m -lt 5) -Reboot $true }; $null = Invoke-Wait
+  $script:clock = $script:clock.AddHours($h)
+  Set-Case { S } -KeepMark
+  Check "clock $h h over the restart: done" (Invoke-Wait) 'done'
+  Check "clock $h h over the restart: 11 min" (Mark).minutes 11
+}
 Remove-Item $wuMark -Force -ErrorAction SilentlyContinue
+
+# Room on the disk: only as much clean-up as is needed.
+function Invoke-Room([double[]]$Gb) { $script:gb = $Gb; $script:ran = @(); Clear-UpdateLeftovers -Free { $script:gb[$script:ran.Count] } -Do { param($e, $a, $l) $script:ran += $e } 6>$null }
+Check 'room enough: nothing done' "$(Invoke-Room 12.3) $($script:ran -join ',')" '12.3 '
+Check 'the downloads are enough' "$(Invoke-Room 7.5, 8.6) $($script:ran -join ',')" '8.6 cmd.exe'
+Check 'the component store too' "$(Invoke-Room 1.2, 2.4, 8.1) $($script:ran -join ',')" '8.1 cmd.exe,dism.exe'
+Check 'all three, and what is left is said' "$(Invoke-Room 1.2, 2.4, 4.4, 6.9) $($script:ran -join ',')" '6.9 cmd.exe,dism.exe,compact.exe'
+Check 'one that fails does not stop the build' "$(Clear-UpdateLeftovers -Free { 2 } -Do { throw 'x' } 6>$null)" '2'
 
 # The host: which builds wait, and what the phase says.
 . (Join-Path $PSScriptRoot '../pve.ps1')

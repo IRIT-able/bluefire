@@ -423,6 +423,12 @@ update once pended a reboot and failed every later feature step); it restores th
 path, and skips pausing when the scenario scores Windows Update. If features fail with "parent features are
 disabled" or time out, the engine falls back to `dism.exe /enable-feature /all`.
 
+**Windows 11 builds: the clock and the disk.** The wait for Windows Update adds its minutes up round by round, because a clone's
+clock starts some hours off and is set right in the middle of it. After the wait the build makes room when less than 8 GB are free
+(`BF-DISK:` in the log: downloaded updates, old component versions, then compressed system files). With less than 3 GB left it
+stops and says that the disk is full. Before this, every installer ended with `exit 1603` on such a disk, which looks like a bad
+installer and is not one.
+
 **Slow scoring on a Server image.** Symptom: every scoring pass takes minutes and `powershell.exe -NoProfile -Command 1`
 takes over a second. The clone's first boot discarded PowerShell's compiled .NET libraries. Builds now compile them
 (build log: `PowerShell libraries: N loaded uncompiled, compiled in N s`); an older image needs a rebuild.
