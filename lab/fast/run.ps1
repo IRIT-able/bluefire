@@ -163,8 +163,15 @@ function Expand-SystemDrive {
     if ($moved) { reagentc.exe /enable | Out-Null }
   } catch { "BF-DISK: C: not grown ($_)" }
 }
+# The status file is only for whoever watches: a reader that has it open just now must not end the build.
+function Write-StageFile([string]$Text, [string]$File = 'C:\ProgramData\Bluefire\status.json', [int]$Tries = 5) {
+  for ($i = 1; $i -le $Tries; $i++) {
+    try { New-Item -ItemType Directory -Force (Split-Path $File) -ErrorAction Stop | Out-Null; Set-Content -LiteralPath $File $Text -ErrorAction Stop; return } catch { if ($i -lt $Tries) { Start-Sleep -Milliseconds 400 } }
+  }
+  "BF-NOTE: the status file could not be written"
+}
 function Stop-Failed([string]$Why) { Remove-BuildExclusion; Resume-WindowsUpdate; "BF-FAILED: $Why"
-  New-Item -ItemType Directory -Force C:\ProgramData\Bluefire | Out-Null; Set-Content C:\ProgramData\Bluefire\status.json '{"stage":"failed"}'   # lab/proxmox/STATUS.md
+  Write-StageFile '{"stage":"failed"}'   # lab/proxmox/STATUS.md
   Stop-Transcript | Out-Null; exit 1 }
 
 $tools = Split-Path -Parent $PSCommandPath
