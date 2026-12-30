@@ -119,14 +119,17 @@ function Wait-WindowsUpdateDone([int]$Limit, [scriptblock]$Probe = { Get-WuState
   $end
 }
 # Room for the scenario's programs. A big monthly update leaves 1 to 2 GB free on a 40 GB clone, and then every installer ends with
-# exit 1603. Below $Want GB: the downloaded packages go, then the component store's old versions, then Windows' own files are kept
-# compressed; each only while it is still needed, each with a time limit. Returns the free GB. Nothing a player or a check looks at.
+# exit 1603. Below $Want GB: the downloaded packages go, then the 5 to 7 GB Windows keeps aside for its next updates (reserved
+# storage: no program can use them, and a practice VM gets no next update), then the component store's old versions, then Windows'
+# own files are kept compressed; each only while it is still needed, each with a time limit. Returns the free GB. Nothing a player
+# or a check looks at.
 # lab/proxmox/tests/wu-wait.ps1 replaces $Free and $Do.
 function Clear-UpdateLeftovers([double]$Want = 8, [scriptblock]$Free = { [Math]::Round((Get-Volume -DriveLetter C).SizeRemaining / 1GB, 1) },
     [scriptblock]$Do = { param($exe, $a, $limit) $p = Start-Process $exe $a -PassThru -WindowStyle Hidden; if (-not $p.WaitForExit($limit * 60000)) { try { $p.Kill() } catch { } } }) {
   $was = $gb = & $Free; $did = @()
   foreach ($x in @(
       @('downloaded updates', 'cmd.exe', '/c rd /s /q C:\Windows\SoftwareDistribution\Download', 5),
+      @('reserved storage given back', 'dism.exe', '/Online /Set-ReservedStorageState /State:Disabled /Quiet /NoRestart', 10),
       @('old component versions', 'dism.exe', '/Online /Cleanup-Image /StartComponentCleanup /ResetBase /Quiet /NoRestart', 30),
       @('Windows files compressed', 'compact.exe', '/compactos:always', 20))) {
     if ($gb -ge $Want) { break }

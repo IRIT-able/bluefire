@@ -114,8 +114,11 @@ Remove-Item $wuMark -Force -ErrorAction SilentlyContinue
 function Invoke-Room([double[]]$Gb) { $script:gb = $Gb; $script:ran = @(); Clear-UpdateLeftovers -Free { $script:gb[$script:ran.Count] } -Do { param($e, $a, $l) $script:ran += $e } 6>$null }
 Check 'room enough: nothing done' "$(Invoke-Room 12.3) $($script:ran -join ',')" '12.3 '
 Check 'the downloads are enough' "$(Invoke-Room 7.5, 8.6) $($script:ran -join ',')" '8.6 cmd.exe'
-Check 'the component store too' "$(Invoke-Room 1.2, 2.4, 8.1) $($script:ran -join ',')" '8.1 cmd.exe,dism.exe'
-Check 'all three, and what is left is said' "$(Invoke-Room 1.2, 2.4, 4.4, 6.9) $($script:ran -join ',')" '6.9 cmd.exe,dism.exe,compact.exe'
+Check 'the reserved storage too' "$(Invoke-Room 1.2, 2.4, 8.1) $($script:ran -join ',')" '8.1 cmd.exe,dism.exe'
+Check 'the component store too' "$(Invoke-Room 1.2, 2.4, 6.4, 8.8) $($script:ran -join ',')" '8.8 cmd.exe,dism.exe,dism.exe'
+Check 'all four, and what is left is said' "$(Invoke-Room 1.2, 2.4, 4.4, 5.1, 6.9) $($script:ran -join ',')" '6.9 cmd.exe,dism.exe,dism.exe,compact.exe'
+$script:args4 = @(); $null = Clear-UpdateLeftovers -Free { 2 } -Do { param($e, $a, $l) $script:args4 += $a } 6>$null
+Check 'the reserved storage goes before the component store' "$([array]::IndexOf(@($script:args4 -match 'Dummy|/Online' | ForEach-Object { if ($_ -match 'ReservedStorage') { 'r' } else { 'c' } }), 'r'))" '0'
 Check 'one that fails does not stop the build' "$(Clear-UpdateLeftovers -Free { 2 } -Do { throw 'x' } 6>$null)" '2'
 
 # At the end of the build: the same clean-up once more, and nothing it does fails the build.
