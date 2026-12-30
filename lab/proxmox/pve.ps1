@@ -1002,7 +1002,52 @@ function Add-PveAloneScore($Row, [string]$Dir) {
   $a = Get-Content "$Dir/alone.json" -Raw | ConvertFrom-Json; $Row.alone = $a.score; $Row.alonePenalties = $a.penalties; $Row.kind = 'hard'
 }
 
-function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, [string]$Note = '', [switch]$KeepOpen) {
+# The forensics answers of a config (ForensicsAnswers) typed into the question files on the desktops, as a player types them:
+# only the ANSWER lines of the scored part (after the ruler or 'The scored question appears below'), blank ones first. Returns
+# the guest code; the base64 is the answers as JSON ({"1": ["..."]}).
+function Get-PveFqFillCode([string]$B64) {
+@"
+`$a = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$B64')) | ConvertFrom-Json
+`$files = @(Get-ChildItem -Path C:\Users\*\Desktop\* -File -ErrorAction SilentlyContinue | Where-Object { `$_.Name -match '^Forensics?\s*Question\s*(\d+)' })
+"questions=`$(`$files.Count)"
+foreach (`$f in `$files) {
+  `$n = [int]([regex]::Match(`$f.Name,'(\d+)').Value); `$given = @(`$a."`$n" | Where-Object { `$_ })
+  if (-not `$given) { "q`$n=no answer in config"; continue }
+  `$b = [IO.File]::ReadAllBytes(`$f.FullName)
+  `$enc = if (`$b.Length -ge 2 -and `$b[0] -eq 0xFF -and `$b[1] -eq 0xFE) { [Text.Encoding]::Unicode } elseif (`$b.Length -ge 3 -and `$b[0] -eq 0xEF -and `$b[1] -eq 0xBB -and `$b[2] -eq 0xBF) { New-Object Text.UTF8Encoding `$true } else { New-Object Text.UTF8Encoding `$false }
+  `$t = `$enc.GetString(`$b); if (`$t.Length -and `$t[0] -eq [char]0xFEFF) { `$t = `$t.Substring(1) }
+  `$at = 0; foreach (`$r in [regex]::Matches(`$t,'(?im)^[ \t]*(?:[=\-_*#]{20,}|.*\bscored question (?:appears|is|begins|starts) below\b.*)[ \t]*\r?$')) { if (`$t.Substring(`$r.Index + `$r.Length) -match '(?im)^[ \t]*ANSWER[ \t]*:') { `$at = `$r.Index + `$r.Length } }
+  `$m = @([regex]::Matches(`$t,'(?im)^([ \t]*ANSWER[ \t]*:)[ \t]*([^\r\n]*?)[ \t]*(?=\r?$)') | Where-Object { `$_.Index -ge `$at })
+  `$blank = @(`$m | Where-Object { `$_.Groups[2].Value -eq '' -or `$_.Groups[2].Value -match '^<.*>$' })
+  `$tg = if (`$blank.Count) { `$blank } else { @(`$m | Select-Object -Last `$given.Count) }
+  if (-not `$tg) { "q`$n=no ANSWER line"; continue }
+  `$ed = @(); for (`$i = 0; `$i -lt [Math]::Min(`$tg.Count, `$given.Count); `$i++) { `$ed += ,@(`$tg[`$i], `$given[`$i]) }
+  foreach (`$e in @(`$ed | Sort-Object { `$_[0].Index } -Descending)) { `$t = `$t.Substring(0,`$e[0].Index) + "`$(`$e[0].Groups[1].Value) `$(`$e[1])" + `$t.Substring(`$e[0].Index + `$e[0].Length) }
+  [IO.File]::WriteAllBytes(`$f.FullName, `$enc.GetPreamble() + `$enc.GetBytes(`$t)); "q`$n=written"
+}
+"@
+}
+# The accepted ones: the 'Forensics Question N correct' titles the competitor's report lists as gained.
+function Get-PveFqAccepted($Report, [int]$Total) {
+  $ok = @($Report.gained | ForEach-Object { if ("$($_.title)" -match '^Forensics Question (\d+) correct') { [int]$Matches[1] } } | Sort-Object -Unique)
+  [pscustomobject]@{ accepted = $ok.Count; total = $Total; missing = @(1..([Math]::Max($Total, 1)) | Where-Object { $Total -ge 1 -and $_ -notin $ok }) }
+}
+function Test-PveForensicsAccepted([int]$Id, $Answers, [int]$WaitSec = 90) {
+  $ans = @{}; foreach ($k in $Answers.Keys) { $ans["$([int]"$k")"] = @($Answers[$k] | ForEach-Object { "$_" }) }
+  $w = Invoke-PveGuest $Id (Get-PveFqFillCode ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($ans | ConvertTo-Json -Compress))))) 120
+  $w | Where-Object { $_ -notmatch '=written$|^questions=' } | ForEach-Object { Write-Warning "forensics: $_" }
+  $total = [int](([regex]::Match(($w -join "`n"), 'questions=(\d+)')).Groups[1].Value)
+  if ($total -lt 1) { throw 'forensics: no question files on the desktops (the check could not run)' }
+  $deadline = (Get-Date).AddSeconds($WaitSec)
+  do {   # the engine may take a pass or two to read the files
+    Start-Sleep 15
+    $r = try { Invoke-PveGuest $Id 'Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8640/score | Out-Null; (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8640/api/report).Content' 120 | ConvertFrom-Json } catch { $null }
+    $acc = if ($r) { Get-PveFqAccepted $r $total } else { Get-PveFqAccepted $null $total }
+  } while ($acc.missing -and (Get-Date) -lt $deadline)
+  $acc
+}
+
+function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, [string]$Note = '', [switch]$KeepOpen, [switch]$AcceptAnyway) {
   # -KeepOpen (hard images): the scripts' own score goes to alone.json and the round stays open for a hunt by hand; Complete-PveRun ends it.
   # Paste 2 as the student: write the config (base64, as the one-paste command does) and run CP-Run.ps1 -ForensicsDone.
   # Then wait for the score to reach max or stop moving, collect timings/errors/misses and append to results.ndjson.
@@ -1013,6 +1058,17 @@ function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, 
   if (Test-PveTimeUp $dl) { Write-Warning "$Name : the round's time is up; recording the score without running CP-Run"; Complete-PveRun $Name 0 $SettleMinutes $Note; return }
   Assert-PveEngine $v 'before paste 2' 0 $Note { Get-PveReport $id } { Get-PveEngineState $id } { Get-PveEngineDetection $id }
   Save-PveToolkitManifest $dir played { Get-PveToolkitManifest $id }   # after any overlay, right before it runs
+  # The answers must be ACCEPTED before any fix: a fix made before its question is answered costs a penalty. Type them in now,
+  # press Score now and count what the competitor's report lists; fewer than all stops here (no fix has run), unless
+  # -AcceptAnyway (the player looked again and gave up on the rest). As Invoke-PveLinuxRun.
+  $cfgFq = (Import-PowerShellDataFile (Resolve-Path $Config)).ForensicsAnswers
+  if ($cfgFq -and $cfgFq.Count) {
+    $acc = Test-PveForensicsAccepted $id $cfgFq
+    $rj | Add-Member -Force -NotePropertyName fqAccepted -NotePropertyValue $acc.accepted; $rj | Add-Member -Force -NotePropertyName fqTotal -NotePropertyValue $acc.total
+    $rj | ConvertTo-Json | Set-Content "$dir\round.json"
+    "$Name : forensics $($acc.accepted) of $($acc.total) accepted before the fixes$(if ($acc.missing) { " (not accepted: $($acc.missing -join ', '))" })"
+    if ($acc.missing -and -not $AcceptAnyway) { throw "$Name : not every forensics answer is accepted; no fix has run. Correct the answers in $Config and run again, or pass -AcceptAnyway" }
+  }
   $t1 = Get-Date
   Set-PvePhase $Name 'CP-Run (paste 2)'
   Start-PveStudentJob $id run "cd `$HOME\Desktop\$CpDir; [IO.File]::WriteAllBytes(`"`$PWD\cp-config.psd1`",[Convert]::FromBase64String('$b64')); powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -ForensicsDone"
