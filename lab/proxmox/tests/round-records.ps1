@@ -75,7 +75,9 @@ for n in (1, 2, 5) if "--apply" in sys.argv else ():
   function New-FakeEngine { Set-FakeService active; $script:FakeDefender = 'none'; $script:AgentGone = $false; $script:Slept = 0; $script:Eng = @{ started = $false; ended = $false; debugAsked = 0; points = 70; scored = 5; found = 3; max = 100 } }
   function Get-FakeJson([string]$Url) {
     if ($Url -match '/api/round') { return @{ ready = $true; gated = $true; started = $Eng.started } | ConvertTo-Json -Compress }
-    @{ points = $Eng.points; penalties = 0; max = $Eng.max; found = $Eng.found; scored = $Eng.scored; elapsed = 60; time_limit = 150; time_up = $Eng.ended; ended = $Eng.ended } | ConvertTo-Json -Compress
+    # the made-up rounds have six questions; all six answers count as accepted (the check before the fixes, 9676a85)
+    @{ points = $Eng.points; penalties = 0; max = $Eng.max; found = $Eng.found; scored = $Eng.scored; elapsed = 60; time_limit = 150; time_up = $Eng.ended; ended = $Eng.ended
+       gained = @(1..6 | ForEach-Object { @{ title = "Forensics Question $_ correct"; points = 1 } }) } | ConvertTo-Json -Depth 4 -Compress
   }
   $script:Html = '<table>' + (('one|forensics.question|Made up A|fail|0|10', 'two|user.unauthorized|Made up B|pass|20|20', 'three|win.smartscreen|Made up C|fail (locked)|0|10',
     'p1|win.registry|Part 1|pass|0|0', 'p2|win.uac|Part 2|fail|0|0', 'reg|win.registry|Made up E (MadeUpValue)|fail|0|0', 'svc|service.prohibited|Made up F `madeup-svc`|fail|0|0', 'group:g|group|Group g|fail|10|20', 'keep|service.required|Penalty|fail|-5|-5', 'ok|service.prohibited|Made up D|pass|40|40' |
