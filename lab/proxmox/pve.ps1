@@ -1061,7 +1061,7 @@ function Invoke-PveRun([string]$Name, [string]$Config, [int]$SettleMinutes = 3, 
   # The answers must be ACCEPTED before any fix: a fix made before its question is answered costs a penalty. Type them in now,
   # press Score now and count what the competitor's report lists; fewer than all stops here (no fix has run), unless
   # -AcceptAnyway (the player looked again and gave up on the rest). As Invoke-PveLinuxRun.
-  $cfgFq = (Import-PowerShellDataFile (Resolve-Path $Config)).ForensicsAnswers
+  $cfgFq = try { (Import-PowerShellDataFile (Resolve-Path $Config) -ErrorAction Stop).ForensicsAnswers } catch { Write-Warning "$Name : no ForensicsAnswers read from $Config ($($_.Exception.Message)); the answers are not checked"; $null }
   if ($cfgFq -and $cfgFq.Count) {
     $acc = Test-PveForensicsAccepted $id $cfgFq
     $rj | Add-Member -Force -NotePropertyName fqAccepted -NotePropertyValue $acc.accepted; $rj | Add-Member -Force -NotePropertyName fqTotal -NotePropertyValue $acc.total
