@@ -145,6 +145,24 @@ function Clear-RoomAtEnd([double]$Want = 8, [scriptblock]$Free, [scriptblock]$Do
   $a = @{ Want = $Want }; if ($Free) { $a.Free = $Free }; if ($Do) { $a.Do = $Do }
   try { Clear-UpdateLeftovers @a } catch { Write-Host "BF-DISK: the clean-up at the end did not run ($_); the build is kept" }
 }
+# The clone's disk may be bigger than the template's (lab/proxmox Set-PveCloneDisk): C: takes the room behind it. Windows 11's
+# setup puts its recovery partition right behind C:, in the way: the recovery files move to C: (reagentc) and that partition goes.
+# Never fails a build.
+function Expand-SystemDrive {
+  try {
+    Update-HostStorageCache -ErrorAction SilentlyContinue
+    $c = Get-Partition -DriveLetter C -ErrorAction Stop; $size = $c.Size
+    $behind = Get-Partition -DiskNumber $c.DiskNumber | Where-Object { $_.Offset -gt $c.Offset } | Sort-Object Offset | Select-Object -First 1
+    $moved = $false
+    if ($behind -and $behind.Type -eq 'Recovery' -and (Get-Disk -Number $c.DiskNumber).Size - $behind.Offset - $behind.Size -gt 1GB) {
+      reagentc.exe /disable | Out-Null
+      if ("$(reagentc.exe /info)" -notmatch 'partition\d+\\Recovery') { $behind | Remove-Partition -Confirm:$false -ErrorAction Stop; $moved = $true }
+    }
+    $max = (Get-PartitionSupportedSize -DriveLetter C -ErrorAction Stop).SizeMax
+    if ($max - $size -gt 1GB) { Resize-Partition -DriveLetter C -Size $max -ErrorAction Stop; "BF-DISK: C: grown from $([int]($size / 1GB)) to $([int]($max / 1GB)) GB" }
+    if ($moved) { reagentc.exe /enable | Out-Null }
+  } catch { "BF-DISK: C: not grown ($_)" }
+}
 function Stop-Failed([string]$Why) { Remove-BuildExclusion; Resume-WindowsUpdate; "BF-FAILED: $Why"
   New-Item -ItemType Directory -Force C:\ProgramData\Bluefire | Out-Null; Set-Content C:\ProgramData\Bluefire\status.json '{"stage":"failed"}'   # lab/proxmox/STATUS.md
   Stop-Transcript | Out-Null; exit 1 }
@@ -154,6 +172,7 @@ $scen = (Get-Volume | Where-Object FileSystemLabel -eq 'BFSCEN' | Select-Object 
 if (-not $scen) { Stop-Failed 'no scenario CD (label BFSCEN) attached' }
 $meta = Get-Content "${scen}:\meta.json" -Raw | ConvertFrom-Json
 
+Expand-SystemDrive
 # Stage 1: give the clone its own computer name, then reboot (this task runs again).
 if ($env:COMPUTERNAME -ne $meta.hostname) {
   "renaming $env:COMPUTERNAME -> $($meta.hostname)"

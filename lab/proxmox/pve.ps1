@@ -399,6 +399,15 @@ function Assert-PveBlindScenario([string[]]$Scenarios, [switch]$AllowPublic) {
   if ($pub) { throw "public scenario, not built: $($pub -join ', '). Only blind scenarios are built and played. For an engine or build test add -AllowPublic (or allowPublicScenarios: true in pve.json). If this is a blind scenario, load the scripts from the public main checkout and point `$RepoDir at the blind tree (public list: $PvePublicDir)." }
 }
 
+function Set-PveCloneDisk([int]$Id, [string]$Os) {
+  # A Windows 11 clone gets a bigger disk than its template (pve.json win11DiskGB, 56 without it): a monthly update leaves 2 GB free
+  # on the template's 40 GB, and then no program can be installed. run.ps1 stretches C: over it. A disk can only grow. Server clones
+  # keep theirs (15 GB free after the updates).
+  if ($Os -ne 'win11') { return }
+  $gb = [int]$(if ((Get-PveCfg).win11DiskGB) { (Get-PveCfg).win11DiskGB } else { 56 }); $n = "$(Get-PveNodePath)/qemu/$Id"
+  $now = "$((Invoke-Pve GET "$n/config").sata0)"
+  if ($now -match 'size=(\d+)G' -and [int]$Matches[1] -lt $gb) { $t = Invoke-Pve PUT "$n/resize" @{ disk = 'sata0'; size = "${gb}G" }; if ("$t" -match '^UPID:') { Wait-PveTask $t } }
+}
 function New-PvePracticeVm {
   param([Parameter(Mandatory)][string]$Scenario, [int]$Seed = (Get-Random -Minimum 1 -Maximum 99999), [string]$Name, [int]$TimeoutMinutes = 90, [switch]$AllowPublic)
   Assert-PveBlindScenario $Scenario -AllowPublic:$AllowPublic
@@ -431,6 +440,7 @@ function New-PvePracticeVm {
   $v = @{ name = $Name; vmid = $id; os = $os; scenario = $Scenario; seed = $Seed; coachDebugPassphrase = $scen.pass; scenVol = $scen.vol; key = "coach-keys\$Name.key.html"; status = 'building'; created = (Get-Date).ToString('o') }
   Save-PveVm $v
   Invoke-Pve PUT "$(Get-PveNodePath)/qemu/$id/config" @{ ide2 = "$tools,media=cdrom"; ide3 = "$($scen.vol),media=cdrom"; memory = (Get-PveCfg).memoryMB; cores = (Get-PveCfg).cores; boot = 'order=sata0' } | Out-Null
+  Set-PveCloneDisk $id $os
   Wait-PveTask (Invoke-Pve POST "$(Get-PveNodePath)/qemu/$id/status/start")
   "$Name (VM $id, seed $Seed) building..."
   Complete-PvePracticeVm $Name $TimeoutMinutes
