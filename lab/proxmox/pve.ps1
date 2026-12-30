@@ -625,6 +625,12 @@ function Add-PveEngineExclusion([int]$Id) {
   Write-Warning "VM $Id : no Defender exclusion for the scoring engine ($why); Defender may remove it"
   $false
 }
+function Start-PveStoppedEngine([int]$Id) {
+  # Windows starts the engine's service once at boot and gives up after 45 s (System log 7009 and 7000). While a backup slows the
+  # node's disk the engine needs longer, and nothing starts it again: do it here. Says when it did; never throws.
+  $s = "`$s = Get-Service BluefireEngine -ErrorAction SilentlyContinue; if (`$s.Status -eq 'Stopped') { Start-Service BluefireEngine -ErrorAction SilentlyContinue; 'started again, now ' + (Get-Service BluefireEngine).Status }"
+  try { "$(Invoke-PveGuest $Id $s 180)".Trim() } catch { '' }
+}
 function Start-PveRound([string]$Name) {
   # Revert to 'practice', boot, press Start round once the engine is ready, read the README and run paste 1 (download the
   # scripts + Forensics-Report) as the student. Leaves readme.txt and report.txt in a new rounds\ folder.
@@ -642,10 +648,11 @@ function Start-PveRound([string]$Name) {
     if (Wait-PveAgent $id $(if ($try -gt 1) { 15 } else { 8 })) {   # a healthy revert answers in 1-3 min; a hung first boot never does. The retry gets 15 min (a loaded node).
       [void](Add-PveEngineExclusion $id)   # at once: Defender has removed an engine 3 min after the boot
       Set-PvePhase $Name 'waiting for the engine''s first scoring pass'
-      $end = (Get-Date).AddMinutes(20)
+      $end = (Get-Date).AddMinutes(20); $look = (Get-Date).AddMinutes(1)
       while ($true) {
         $r = try { Invoke-PveGuest $id '(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8640/api/round).Content' 30 | ConvertFrom-Json } catch { $null }
         if ($r.ready -or (Get-Date) -gt $end) { break }
+        if (-not $r -and (Get-Date) -gt $look) { $m = Start-PveStoppedEngine $id; if ($m) { Write-Host "$Name : the engine's service was stopped after the boot: $m" }; $look = (Get-Date).AddMinutes(1) }
         Start-Sleep 5
       }
     }
