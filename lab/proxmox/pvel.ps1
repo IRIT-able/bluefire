@@ -731,11 +731,13 @@ function Invoke-PveLinuxRun([string]$Name, [string]$Config, [int]$SettleMinutes 
 }
 
 function Test-PveLinuxForensicsAccepted([int]$Id, [string]$Dir, [string]$Fill, [string]$Fq64) {
-  # Types the answers into the Forensics Question files (fq-fill.py, as paste 2 does), presses "Score now" once and reads
-  # the report a competitor sees: the gained "Forensics Question N" titles are the accepted answers. Changes nothing else.
+  # The answer script first, then the player's answers into the Forensics Question files (fq-fill.py), as paste 2 does; presses
+  # "Score now" once and reads the report a competitor sees: the gained "Forensics Question N" titles are the accepted answers.
+  # Changes nothing else. Who answered which one is known only now (paste 2 finds them typed): fq-by.txt keeps the first time.
   $total = @(Select-String -LiteralPath "$Dir/forensics-questions.txt" -Pattern '^===== Forensics Question (\d+)' -AllMatches | % { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique).Count
-  Start-PveLinuxStudentJob $Id fqcheck "sudo -A python3 -I $Fill '$Fq64' /home/$TplUser/Desktop"
-  Wait-PveLinuxStudentJob $Id fqcheck 5 | Out-Null
+  Start-PveLinuxStudentJob $Id fqcheck "cd ~/cp-linux 2>/dev/null; { [ ! -f forensics-answer.py ] || sudo -A python3 -I ./forensics-answer.py --apply >/dev/null 2>&1; }; sudo -A python3 -I $Fill '$Fq64' /home/$TplUser/Desktop"
+  $by = @(Wait-PveLinuxStudentJob $Id fqcheck 10 | % { "$_" -split "`n" } | % { $_.Trim() } | ? { $_ -match '^\[fq\] \d+ (script|same|player|changed|blank)$' })
+  if ($by -and -not (Test-Path "$Dir/fq-by.txt")) { Set-Content "$Dir/fq-by.txt" $by }
   try { Invoke-PveGuestSh $Id "$(Get-PveHttpCmd $Id http://127.0.0.1:8640/score 'x=1') >/dev/null" 600 | Out-Null } catch { }
   $rep = Get-PveLinuxReport $Id
   $ok = @($rep.gained | % { if ("$($_.title)" -match '^Forensics Question (\d+)\b') { [int]$Matches[1] } } | Sort-Object -Unique)
@@ -815,7 +817,7 @@ function Complete-PveLinuxRun([string]$Name, [int]$RunSec = 0, [int]$SettleMinut
     timings = $timings; errors = $errors.Count; misses = $misses; scriptsCommit = $commit; note = $Note; dir = $dir
     runExit = $(if (Test-Path "$dir/run.rc") { (Get-Content "$dir/run.rc" -Raw).Trim() } else { $null })
   }
-  $fqBy = Get-PveLinuxAnsweredBy "$dir/run.out"; if ($fqBy) { $row.answeredBy = $fqBy }
+  $fqBy = Get-PveLinuxAnsweredBy $(if (Test-Path "$dir/fq-by.txt") { "$dir/fq-by.txt" } else { "$dir/run.out" }); if ($fqBy) { $row.answeredBy = $fqBy }
   Add-PveAloneScore $row $dir
   Add-PveRoundFields $row $dbg $(if (Test-Path "$dir/toolkit.txt") { "branch $($commit -replace '@[^@]*$')" } else { $CpTarUrl })
   $row | ConvertTo-Json -Compress -Depth 6 | Add-Content $Results
