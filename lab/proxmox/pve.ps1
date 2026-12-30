@@ -332,6 +332,12 @@ function Set-PvePhase([string]$Name, [string]$Phase) {   # what the host side of
 }
 function Get-PveVms { Get-ChildItem $PveVmDir -Filter *.json -ErrorAction SilentlyContinue | ForEach-Object { $v = Get-Content $_ -Raw | ConvertFrom-Json; [pscustomobject]@{ Name = $v.name; VmId = $v.vmid; Status = $v.status; Scenario = $v.scenario; Seed = $v.seed } } }
 
+function Remove-PveOldToolsIsos([string]$Dir, [int]$Keep = 3) {
+  # Every change of the builder or run.ps1 makes a new tools CD of 1.2 GB; 36 of them once filled the controller's disk. The newest
+  # ones stay (parallel builds may still send one), the others are made again when they are needed. A file in use is left alone.
+  Get-ChildItem (Join-Path $Dir 'bf-ptools-????????.iso') -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep |
+    Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-6) } | Remove-Item -Force -ErrorAction SilentlyContinue
+}
 function Get-PveToolsIso {
   # lab/fast/run.ps1 without its final power-off: the host checks the build through the guest agent, then shuts it down.
   $run = (Get-Content (Join-Path $LabDir 'fast\run.ps1') -Raw) -replace '(?m)^Stop-Computer -Force\s*$', '# the Proxmox host verifies the build, then powers off'
@@ -347,6 +353,8 @@ function Get-PveToolsIso {
     New-IsoFromFolder $dir "$iso.part$PID" 'BFTOOLS'; Remove-Item $dir -Recurse -Force
     Move-Item -Force "$iso.part$PID" $iso   # only a complete ISO gets the final name (a killed run once left a truncated one; parallel builders may race to it)
   }
+  (Get-Item $iso).LastWriteTime = Get-Date   # used now: the newest
+  Remove-PveOldToolsIsos $IsoDir
   Send-PveFile $iso (Get-PveCfg).isoStorage iso
 }
 
